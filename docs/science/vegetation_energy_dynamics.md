@@ -29,14 +29,15 @@ depend on $`\Delta T`$, and a coupling conductance $`\mathrm{denom}`$ that multi
 ```math
 \mathrm{numer} = A_{sw} + A_{lw} + S\,(T_0 - T_{cas}) + Q_{adv} - \mathrm{LE}_{ref}, \qquad
 \mathrm{denom} = h + \mathrm{LE}_{slope} + S, \qquad
-S = 4\,\varepsilon\,\sigma\,T_0^3\,\mathrm{AI} \qquad(1)
+S = -\frac{\partial A_{lw}}{\partial T}\bigg|_{T_0} \qquad(1)
 ```
 
 $`A_{sw}`$ and $`A_{lw}`$ are the absorbed shortwave and net longwave from the two-stream; $`T_0`$ is
-the tissue's start-of-step temperature, the base of its emission (below), and $`S`$ the emission slope there;
+the tissue's start-of-step temperature, the base of its emission (below), and $`S`$ the slope of its
+net longwave in its own temperature there, the two-stream's own
+([canopy_radiation_transfer](canopy_radiation_transfer.md) §4, eq. (16b));
 $`Q_{adv}`$ is
-the enthalpy the sapflow carries in (`q_extra`); $\mathrm{AI}$ is LAI for leaves and WAI for wood, and
-$\varepsilon$ the PFT's leaf or wood emissivity. The sensible coefficient is
+the enthalpy the sapflow carries in (`q_extra`). The sensible coefficient is
 $`h=\rho\,c_{p,cas}\,g_{bh}\cdot2\,\mathrm{LAI}`$ for leaves (flat plates, both sides, `effarea_heat`) and
 $`h=\rho\,c_{p,cas}\,g_{bh}\cdot\pi\,\mathrm{WAI}`$ for wood (cylinders: WAI is the stems' and branches' projected area, and the
 heat leaves the full circumference, $`\pi`$ times it), with $\rho$ and $`c_{p,cas}`$
@@ -124,16 +125,63 @@ Written about $`T_{cas}`$, that is the $`S\,(T_0 - T_{cas})`$ term and the $`S`$
 eq. (1). Linearizing about $`T_{cas}`$ instead would charge a tissue warmer than the canopy air an
 emission it never made, and credit a cooler one.
 
+The slope is what the two-stream charges the tissue as it alone warms, the others held: the rise of
+its own emission from both faces, less what its own layer returns to it. For thin leaves that is
+$`8\,\varepsilon\sigma T_0^3`$ per unit of clumped leaf area; a dense layer's saturates, because a
+leaf deep in a layer mostly exchanges with its neighbours, which is not a loss. The steady state does
+not depend on the slope, since it multiplies only the temperature change within the step.
+
 $`T_0`$ lags a step, so a warmer leaf raises the next step's base. The step map's gain, the slope
 over the balance's coupling $`S/\mathrm{denom}`$, is below one: a contraction.
 
-**What the output reports.** The net radiation a run reports is what the tissues' and the ground's
-balances booked over the step: the step mean of the leaves', the wood's and the ground's, $b$-weighted
-as the ledger's fluxes are, so it is the radiation the patch's energy budget closes on. The
-two-stream's own net, at the start-of-step temperatures, differs from it by the change in their
-emission within the step. That emission leaves to the sky: the reported upwelling longwave carries it
-(`ed_fast_diag`), so shortwave in − shortwave up + longwave down − longwave up is the reported net
-radiation.
+**Where the emission's change goes.** Over the step a tissue's mean temperature differs from $`T_0`$
+by $`\overline{\delta T}`$ (the step mean of eq. (6), $b$-weighted as the ledger's fluxes are), and its
+balance booked $`-S\,\overline{\delta T}`$ of net longwave on top of the two-stream's $`A_{lw}`$. The
+ground's surface nodes do the same about their own start-of-step emission
+([ground_surface_layers](ground_surface_layers.md)). That energy has left its emitters. The thermal
+band is linear, so the two-stream's kept layer response says where it went
+(canopy_radiation_transfer.md §4, eq. (16c); `route_emission_change`): a share $`G_j`$ to every other
+tissue $j$, $`G_g`$ to the ground and $`G_{sky}`$ out of the canopy's top, with
+
+```math
+\sum_m S_m\,\overline{\delta T}_m + \delta E_g = \sum_j G_j + G_g + G_{sky} \qquad(1a)
+```
+
+exactly ($`\delta E_g`$ the rise of the ground's emission). The sweep is done once, at the step's end,
+on operators the radiation already formed; no second radiation solve is made.
+
+The time level of each part is:
+
+| part | when it is booked |
+|---|---|
+| each emitter's own $`-S_m\,\overline{\delta T}_m`$ | this step, implicitly, in its own balance (eq. (1)) |
+| the sky's share $`G_{sky}`$ | this step: it joins the reported upwelling longwave |
+| a tissue's share $`G_j`$, the ground's $`G_g`$ | the next step: held as *longwave owed* and added to the absorber's $`A_{lw}`$ (the ground's as longwave reaching it) when the next step's radiation is formed |
+
+The absorbers' energy for the step is already committed when the rises are known, so their shares are
+carried one step rather than put into the committed energy: a leaf's heat capacity over a step is
+about a tenth of its longwave coupling to its neighbours, so adding a neighbour's share to its stored
+energy directly would overshoot ten-fold and oscillate. Taken as a source of the next step's balance it
+is damped by that balance: the step-to-step gain of the exchange between two tissues is
+$`G_j/(S_m\overline{\delta T}_m)\cdot S_m/\mathrm{denom}_m`$, below one, and it vanishes for a thin
+canopy, whose emission all leaves. With no temperature change within a step nothing is routed and
+nothing owed: the step's upwelling longwave is the two-stream's exactly.
+
+The longwave owed is in transit, neither the emitters' nor yet the absorbers'. Each step's whole-column
+energy ledger is unchanged by it and closes on the radiation the balances booked: an emitter's loss
+is booked in the step it happens and the absorber's gain in the step it arrives. It is held only
+within a slow step. At a slow step's last fast step what is still owed leaves to the sky with that
+step's upwelling longwave (`release_owed_longwave`), because the slow step may change the cohorts; one
+fast step's lagged share in a day's worth is lost to the sky that way.
+
+**What the output reports.** The net radiation a run reports is the radiation at the canopy's top:
+what the tissues' and the ground's balances booked over the step (the step mean of the leaves', the
+wood's and the ground's, $b$-weighted as the ledger's fluxes are) plus the change over the step of the
+longwave owed. The reported upwelling longwave is the two-stream's, at the start-of-step temperatures,
+plus the sky's share $`G_{sky}`$ of the emission's change (`ed_fast_diag`), so shortwave in − shortwave
+up + longwave down − longwave up is the reported net radiation, to round-off (tested). The canopy's
+reported energy gain counts the change of the longwave owed ([diagnostics](diagnostics.md)), so the
+reported energy budget closes on the reported net radiation.
 
 ## The canopy's surface water
 
@@ -513,7 +561,7 @@ and its share keeps its heat and its share of the water's.
 | Concept | Routine |
 |---|---|
 | leaf/wood balance + exact exponential relaxation, eqs. (1), (3)–(7) | `ed_plant_energy`: `tissue_energy_balance` |
-| coefficients $h$, $g$, emission slope | `sensible_heat_coeff`, `leaf_transp_coeff`, `leaf_surface_evap_coeff`, `lw_emission_slope` |
+| coefficients $h$, $g$, emission slope | `sensible_heat_coeff`, `leaf_transp_coeff`, `leaf_surface_evap_coeff`, the slope from the two-stream: `thermal_response_t` (`ed_canopy_radiation`) |
 | a latent pathway, eq. (2) | `latent_pathway` (`latent_pathway_t`) |
 | every cohort's wood and leaf at one canopy-air state | `canopy_tissue_energy` |
 | tissue heat capacity, eq. (8), and $`a_{\rm store}`$ | `tissue_hcap_per_dt`, per cohort in `ed_fast_integ_frozen`'s `tissue_coefficients`; the dry part `derive_cohort_terms` (`ed_fast_state`) |

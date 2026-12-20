@@ -546,6 +546,14 @@ This file covers every 0.x release; version 1.0 starts `CHANGELOG-v1.md`. The fo
   at the temperate forest site (Harvard) the largest relative change is 1e-5 (GPP 7e-6, H 7e-6, LE 5e-7), and the
   tundra, savanna and tropical forest sites and all four test scenarios, the default and RK45, with a zero plane
   and without, are bit-identical. (#129)
+- Each leaf's and stem's energy balance takes the slope of its net longwave in its own temperature from the
+  two-stream, and the change of the tissues' and the ground's emission within a step is shared among the other
+  tissues, the ground and the sky by the thermal band's response: the sky's share in that step, the absorbers' in
+  the next. All of it went to the sky. At BCI (August 2012 to July 2013) the half-hourly `mean_lw_up_py` loses its
+  step-to-step noise (rms second difference 19.3 to 4.2 W/m2; 327 W/m2 at a storm's onset is now 463);
+  `mean_rnet_py` rises by up to 11 W/m2 in the morning and falls by up to 8 in the afternoon, `mean_h_py` with it
+  (+8, -5); the yearly means move by under 0.1 W/m2 (H +0.08, LE -0.07) and GPP by -0.1 %. `mean_rnet_py` is the
+  net radiation at the canopy's top, and `mean_heat_gain_canopy_py` counts the longwave in transit.
 
 ### Added
 

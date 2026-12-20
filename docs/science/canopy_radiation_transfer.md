@@ -390,6 +390,71 @@ warmer than its leaves therefore warms them: with the sky, the ground and the le
 and the wood warmer, the leaves gain longwave and the wood loses it. Splitting the cohort's net by
 `leaf_frac` alone would charge the cool leaves a share of the warm wood's emission.
 
+**The thermal band's response.** The thermal band is linear in its sources, the tissues'
+$`\sigma T^4`$ and the ground's emission. Within a fast step the tissues and the ground warm or cool,
+and the energy balance needs two things from that linearity: how each tissue's own net longwave falls
+as it alone warms, and where a change of the emitters' emission goes
+([vegetation_energy_dynamics](vegetation_energy_dynamics.md), "Where the emission's change goes").
+`solve_band` therefore keeps the thermal band's layer operators $`r_{dd}`$, $`t_{dd}`$, $`a_{dd}`$ and
+the reflectance below each layer $`r_{bel}(\ell{-}1)`$ (`thermal_response_t`), with each tissue's weight
+$`p_m`$ in its layer's source and absorption (its `leaf_frac` share within the cohort, times the
+cohort's share $`(1-\omega_i)\,\mathrm{ETAI}_i/\sum_j(1-\omega_j)\,\mathrm{ETAI}_j`$ in a layer of
+several) and its emission per unit of its $`\sigma T^4`$, $`c_m = 2\,(1-\omega_m)`$ times its clumped
+area (eq. (15)).
+
+A layer whose blackbody emission $`B_\ell=\sum_m p_m\,\sigma T_m^4`$ rises by one unit sends
+$`a_{dd}`$ more from each face. What leaves its top meets the layers above, of reflectance $`r_{abv}`$
+seen from below, and what leaves its bottom the ground and the layers below, $`r_{bel}`$; some of both
+comes back and the layer absorbs $`a_{dd}`$ of it. With $U$ and $D$ the fluxes leaving the top and the
+bottom per unit of $`a_{dd}B_\ell`$, reflections included, the layer's net loss per unit of
+$`B_\ell`$ is
+
+```math
+\lambda_\ell = a_{dd}\,\big(2 - a_{dd}\,(r_{abv}\,U + r_{bel}\,D)\big),\qquad
+U = 1 + r_{dd}\,r_{abv}\,U + t_{dd}\,r_{bel}\,D,\quad
+D = 1 + r_{dd}\,r_{bel}\,D + t_{dd}\,r_{abv}\,U
+\qquad(16a)
+```
+
+(`keep_layer_response`). A tissue $m$ that warms alone raises its own charge by $`c_m`$ per unit of its
+$`\sigma T_m^4`$ and takes back its share $`p_m`$ of the rise of its layer's emission $`c_m`$, and it
+bears its share $`p_m`$ of the layer's loss on the source's rise $`p_m`$. Its net longwave therefore
+falls, per kelvin of its own temperature, by
+
+```math
+S_m = 4\,\sigma\,T_m^3\,\big[c_m\,(1-p_m) + p_m^2\,\lambda_\ell\big]
+\qquad(16b)
+```
+
+the slope its energy balance uses (vegetation_energy_dynamics.md eq. (1)). It is the derivative of
+eqs. (15)–(16) in the tissue's own temperature, and a test differences the kernel to confirm it. For a
+thin, lone leaf layer over a black ground $`S = 2\cdot4\,\varepsilon\,\sigma T^3\,\Omega\,\mathrm{LAI}`$,
+both faces of its clumped area; a thick layer loses no more than $`2\cdot4\,\sigma T^3`$ whatever its
+area, and leaves and wood that share a layer exchange with each other, which is not a loss of either's
+own doing.
+
+**Where a change of emission goes** (`route_thermal_emission`). Give every tissue a temperature rise
+$`\delta T_m`$ and the ground's emission a rise $`\delta E_g`$. The band's solve with these as its
+only sources, on the kept operators, is one bottom-up and one top-down sweep (eq. (12) with
+$`s_{up}=s_{dn}=a_{dd}\,\delta B_\ell`$, $`\delta B_\ell=\sum_m p_m\,4\sigma T_m^3\,\delta T_m`$, no
+light from the sky). It gives the change of what each layer's members share,
+$`\delta X_\ell = a_{dd}\,(\delta d^\downarrow_{in}+\delta u^\uparrow_{up}) - 2\,a_{dd}\,\delta B_\ell
++ \sum_{m\in\ell} c_m\,4\sigma T_m^3\,\delta T_m`$, the downward flux at the ground
+$`\delta d_{ground}`$ and the flux leaving the top. A tissue's net longwave changes by
+$`p_m\,\delta X_\ell - c_m\,4\sigma T_m^3\,\delta T_m`$, of which $`-S_m\,\delta T_m`$ is its own
+doing. What the others send it, what the ground absorbs and what leaves the top are
+
+```math
+G_m = p_m\,\delta X_\ell + \big(S_m - c_m\,4\sigma T_m^3\big)\,\delta T_m,\qquad
+G_g = (1-r_g)\,\delta d_{ground},\qquad
+G_{sky} = \delta s_{bel}(n)
+\qquad(16c)
+```
+
+with $`r_g`$ the ground's longwave reflectance. The band conserves energy, so the parts add up to the
+rise of the emission, $`\sum_m S_m\,\delta T_m + \delta E_g = \sum_m G_m + G_g + G_{sky}`$ (tested to
+round-off, and each part against the kernel differenced). With no rise, every part is exactly zero.
+
 A patch with no resolvable cohorts short-circuits: all radiation reaches the ground, and the albedo is
 the ground's alone.
 
@@ -411,7 +476,7 @@ shortwave and longwave fluxes. The two-stream forms the upward flux every step a
 |---|---|
 | `mean_sw_in_vis_py`, `mean_sw_in_nir_py` | incident shortwave at canopy top, per band |
 | `mean_sw_up_vis_py`, `mean_sw_up_nir_py` | upwelling shortwave leaving the canopy top |
-| `mean_lw_up_py` | upwelling longwave, surface emission included, plus the change in emission within the step that the tissues' and the ground's balances booked, so the reported budget closes on the booked net radiation ([vegetation_energy_dynamics](vegetation_energy_dynamics.md), "What the output reports") |
+| `mean_lw_up_py` | upwelling longwave, surface emission included: the two-stream's, at the start-of-step temperatures, plus the share that left the canopy's top of the change in the tissues' and the ground's emission within the step ([vegetation_energy_dynamics](vegetation_energy_dynamics.md), "What the output reports") |
 
 The output holds fluxes and not a time-averaged albedo. A period-mean albedo is the mean of a ratio,
 which is not the ratio of the means, and at night the shortwave ratio is 0/0. The albedo a reader
@@ -456,6 +521,7 @@ vegetation indices are built on. A snow-covered ground raises both.
 | the bare soil's albedo by colour and water, eq. (14) | `ed_ground_surface_lib`: `soil_surface_albedo`; `ed_fast_integ_radiation`: `canopy_ground_radiation` |
 | single-band adding solve, eqs. (8)–(13) | `ed_canopy_radiation`: `solve_band`, `layer_rt`, `layer_beam_sources`; `ed_numerics`: `exp_minus_one` |
 | the per-patch entry point, tied-cohort layers, each tissue's emission and the leaf/wood split, eqs. (15)–(16) | `ed_canopy_radiation`: `canopy_radiation` |
+| the thermal band's response: each tissue's own longwave slope and where a change of emission goes, eqs. (16a)–(16c) | `ed_canopy_radiation`: `thermal_response_t`, `keep_layer_response`, `route_thermal_emission`; `ed_fast_integ_radiation`: `route_emission_change` |
 | cohorts of one height are one layer (as in the wind and the overtopping LAI) | `ed_numerics`: `equal_height_layers` |
 | types | `ed_pft_params`: `rad_pft_optics_t` and the bands `RAD_VIS`, `RAD_NIR`, `RAD_LW`; `ed_canopy_radiation`: `rad_env_t`, `rad_out_t`, `ground_optics_env_t` |
 | fast-loop join (PAR conversion, cohorts bottom to top, top-of-canopy fluxes) | `ed_fast_integ_radiation`: `canopy_ground_radiation` |

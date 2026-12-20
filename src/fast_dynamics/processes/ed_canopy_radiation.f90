@@ -400,11 +400,11 @@ contains
 
    !---~---
    !   Where a rise of the emitters' emission goes (docs/science/canopy_radiation_transfer.md §4,
-   ! eqs. (17)-(19)): the thermal band's solve again, on the operators kept from it, with the
+   ! eqs. (16a)-(16c)): the thermal band's solve again, on the operators kept from it, with the
    ! rise as its only source. Each tissue's sigma T^4 rises by 4 sigma T^3 times its temperature
    ! rise; its layer's source rises by its members' rises, weighted as the layer's emission is;
    ! the ground's emission rises by emit_ground. Every tissue then absorbs its share of what its
-   ! layer takes of the changed light and is charged its own emission's rise (eqs. (14)-(15)),
+   ! layer takes of the changed light and is charged its own emission's rise (eqs. (15)-(16)),
    ! which changes its net longwave by -slope * rise of its own doing and by what the others'
    ! rises send it. Only the second is returned (gain_leaf, gain_wood): the first is the tissue's
    ! own, which its energy balance holds. The ground absorbs gain_ground of the longwave the
@@ -788,7 +788,7 @@ contains
             ! emit per unit of its sigma T^4, which rises by 4 sigma T^3 per kelvin. Warming it
             ! alone raises its own emission by emit and the layer's source by its share, of which
             ! the layer loses self_loss and the tissue bears its share again; the rest of its
-            ! emission's rise it takes back as its share of what the layer's members emit (eq. (17)).
+            ! emission's rise it takes back as its share of what the layer's members emit (eq. (16b)).
             !---~---
             do i = 1_ik, ncoh
                ip = pft(i)

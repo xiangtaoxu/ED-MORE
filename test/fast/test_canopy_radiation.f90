@@ -879,14 +879,15 @@ contains
       received = sum(gain_l) + sum(gain_w) + gain_g + escape
       call check('tissues, ground and sky share exactly the rise of the emission', received, emitted,        &
                  1.0e-12_wp * scale)
-      !--- One tissue alone: every other part is a gain, and none exceeds what it emitted.
+      !--- One tissue alone: every other part is a gain, and its own is nothing but round-off.
       rise_l = [0.0_wp, 0.0_wp, 1.0_wp, 0.0_wp]
       rise_w = 0.0_wp
       call route_thermal_emission(resp, NC, rise_l, rise_w, 0.0_wp, gain_l, gain_w, gain_g, escape)
-      call check_true('a warmer leaf warms every other tissue, the ground and the sky',                      &
-                      min(minval(gain_l), minval(gain_w), gain_g, escape) >= 0.0_wp .and.                    &
-                      gain_l(3) == 0.0_wp .and. gain_l(2) > 0.0_wp .and. gain_w(3) > 0.0_wp                  &
-                      .and. escape > 0.0_wp .and. gain_g > 0.0_wp, escape)
+      call check('a warmer leaf sends itself nothing', gain_l(3), 0.0_wp, 1.0e-12_wp * scale)
+      gain_l(3) = 0.0_wp
+      call check_true('it warms every other tissue, the ground and the sky',                                 &
+                      min(minval(gain_l, mask=rise_l == 0.0_wp), minval(gain_w), gain_g, escape) > 0.0_wp,   &
+                      escape)
       call check('and they share its slope', sum(gain_l) + sum(gain_w) + gain_g + escape, resp%slope_leaf(3), &
                  1.0e-12_wp * scale)
 

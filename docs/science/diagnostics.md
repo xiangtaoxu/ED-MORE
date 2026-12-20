@@ -529,7 +529,8 @@ Energy [W m⁻²]:
 R_n + G_b + P_e - H - \lambda E - O_e - \Delta E_{soil} - \Delta E_{canopy} - \Delta E_{surface} = -\epsilon_E
 ```
 
-- $`R_n`$, the net all-wave radiation (`mean_rnet_py`); $`G_b`$, the heat into the soil column through
+- $`R_n`$, the net all-wave radiation at the canopy's top (`mean_rnet_py`): shortwave in less up plus
+  longwave down less up; $`G_b`$, the heat into the soil column through
   its bottom (`mean_heat_bottom_py`, 0 with an insulated bottom);
 - $`H`$ and $`\lambda E`$, the reported sensible and latent heat (`mean_h_py`, `mean_le_py`);
 - $`P_e`$, the enthalpy the precipitation carries in (`mean_precip_enth_py`): the rain the leaves
@@ -539,7 +540,9 @@ R_n + G_b + P_e - H - \lambda E - O_e - \Delta E_{soil} - \Delta E_{canopy} - \D
   beyond $`\lambda E`$. Both are carried by water crossing the column's boundary, not by the air;
 - $`\Delta E`$, the energy gains of the soil column, of the canopy air and the tissues, and of the
   ground's surface layers, the water layer with its pond and the litter (`mean_heat_gain_soil_py`, `mean_heat_gain_canopy_py`,
-  `mean_heat_gain_surface_py`);
+  `mean_heat_gain_surface_py`). The canopy's includes the change of the longwave owed: what the tissues
+  and the ground emitted more within a step and their neighbours absorb in the next
+  ([vegetation_energy_dynamics](vegetation_energy_dynamics.md), "Where the emission's change goes");
 - $`\epsilon_E`$, the residual (`mean_resid_energy_py`).
 
 $`H`$ is also split by its source: the leaves' and wood's (`mean_h_canopy_py`) and the ground's
