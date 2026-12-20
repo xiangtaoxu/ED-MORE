@@ -139,12 +139,15 @@ module ed_fast_integ_march
       real(wp) :: cond           = 0.0_wp     ! [kg/m2/s]  smooth condensation sink (dew) draining CAS supersat
       real(wp) :: cond_enth      = 0.0_wp     ! [W/m2]     liquid enthalpy the sink debited from the CAS
       real(wp) :: ground_rad     = 0.0_wp     ! [W/m2]     the ground's net radiation, snow's and bare soil's
+      real(wp) :: ground_emit    = 0.0_wp     ! [W/m2]     the rise of the ground's emission above its start's
       type(store_exchange_t) :: stores        ! [W/m2], [kg/m2/s] each surface store's exchange (0 without it)
       integer(ik) :: stack_newton   = 0_ik    ! the ground surface stack's Newton iterations (surface_stack_balance)
       integer(ik) :: stack_fallback = 0_ik    ! 1 if it fell back to Gauss-Seidel sweeps
       integer(ik) :: stack_sweep_cap = 0_ik   ! 1 if those sweeps reached their cap
       real(wp), allocatable :: leaf_temp(:)   ! [K]        diagnosed per-cohort leaf temperature
       real(wp), allocatable :: wood_temp(:)   ! [K]        diagnosed per-cohort wood temperature
+      !--- Each tissue's mean temperature over the step above its start's, the base of its emission.
+      real(wp), allocatable :: leaf_rise(:), wood_rise(:)   ! [K]
       !---~---
       !   The heat that melted each cohort's leaf and wood surface water over the step, froze it if
       ! negative (tissue_energy_balance's latent): its plateau's share of the tissue's energy.
@@ -260,6 +263,7 @@ module ed_fast_integ_march
       ! reported net radiation (docs/science/vegetation_energy_dynamics.md, "The emission base").
       !---~---
       real(wp) :: rad_net = 0.0_wp                               ! [W/m2]
+      real(wp) :: ground_emit = 0.0_wp                           ! [W/m2] the rise of the ground's emission above its start's
    end type stage_bflux_t
 
    type :: boundary_flux_t                                  ! accumulated AMOUNTS (J/m2, kg/m2, umol/m2)
@@ -291,7 +295,8 @@ module ed_fast_integ_march
       real(wp) :: h_ground     = 0.0_wp    ! [J/m2]  the ground's (its layers, soil) sensible heat to the CAS
       real(wp) :: atm_heat_out = 0.0_wp    ! [J/m2]  net CAS -> atmosphere sensible-heat export (reported H)
       real(wp) :: atm_vap_out  = 0.0_wp    ! [kg/m2] net CAS -> atmosphere vapour export (reported LE / L_v)
-      real(wp) :: rad_net      = 0.0_wp    ! [J/m2]  net radiation the canopy and the ground booked (reported)
+      real(wp) :: rad_net      = 0.0_wp    ! [J/m2]  net radiation the canopy and the ground booked
+      real(wp) :: ground_emit  = 0.0_wp    ! [J/m2]  the rise of the ground's emission above its start's
       !---~---
       !   Per-cohort tissue-temperature time integrals [K*s], b-weighted over the stages and summed
       ! over the accepted sub-steps. A tissue's energy is committed from this time average, the
@@ -299,6 +304,12 @@ module ed_fast_integ_march
       !---~---
       real(wp), allocatable :: tissue_leaf_int(:), tissue_wood_int(:)   ! [K*s]
       real(wp), allocatable :: tissue_leaf_latent(:), tissue_wood_latent(:)   ! [J/m2] the same for the latent heat
+      !---~---
+      !   ...and for each tissue's mean temperature over the step above its start's [K*s]: its
+      ! emission rose by its longwave slope times this, which the step's end routes on
+      ! (route_emission_change).
+      !---~---
+      real(wp), allocatable :: tissue_leaf_rise(:), tissue_wood_rise(:)
       !---~---
       !   Each cohort's transpiration over the step [kg/m2 ground], b-weighted the same way: the
       ! water its leaves were debited and the canopy air credited, which the diagnostics report.
@@ -514,6 +525,7 @@ contains
       acc%atm_heat_out  = b2*s2%atm_heat_out  + b3*s3%atm_heat_out
       acc%atm_vap_out   = b2*s2%atm_vap_out   + b3*s3%atm_vap_out
       acc%rad_net       = b2*s2%rad_net       + b3*s3%rad_net
+      acc%ground_emit   = b2*s2%ground_emit   + b3*s3%ground_emit
    end subroutine bflux_bweight
 
    pure subroutine bflux_zero(acc, n)
@@ -523,6 +535,7 @@ contains
       if (present(n)) then
          allocate(acc%tissue_leaf_int(n), acc%tissue_wood_int(n), acc%transp_coh(n))
          allocate(acc%tissue_leaf_latent(n), acc%tissue_wood_latent(n))
+         allocate(acc%tissue_leaf_rise(n), acc%tissue_wood_rise(n), source=0.0_wp)
          acc%tissue_leaf_int = 0.0_wp
          acc%tissue_wood_int = 0.0_wp
          acc%tissue_leaf_latent = 0.0_wp
@@ -566,6 +579,7 @@ contains
       acc%atm_heat_out  = acc%atm_heat_out  + s%atm_heat_out
       acc%atm_vap_out   = acc%atm_vap_out   + s%atm_vap_out
       acc%rad_net       = acc%rad_net       + s%rad_net
+      acc%ground_emit   = acc%ground_emit   + s%ground_emit
       !---~---
       !   Only accepted sub-steps reach here, so the tissue integrals cover the same sub-steps as
       ! every other amount.
@@ -577,6 +591,10 @@ contains
       if (allocated(acc%tissue_leaf_latent) .and. allocated(s%tissue_leaf_latent)) then
          acc%tissue_leaf_latent = acc%tissue_leaf_latent + s%tissue_leaf_latent
          acc%tissue_wood_latent = acc%tissue_wood_latent + s%tissue_wood_latent
+      end if
+      if (allocated(acc%tissue_leaf_rise) .and. allocated(s%tissue_leaf_rise)) then
+         acc%tissue_leaf_rise = acc%tissue_leaf_rise + s%tissue_leaf_rise
+         acc%tissue_wood_rise = acc%tissue_wood_rise + s%tissue_wood_rise
       end if
       if (allocated(acc%transp_coh) .and. allocated(s%transp_coh)) acc%transp_coh = acc%transp_coh + s%transp_coh
    end subroutine bflux_add

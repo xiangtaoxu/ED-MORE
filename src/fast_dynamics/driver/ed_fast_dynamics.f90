@@ -40,6 +40,7 @@ module ed_fast_dynamics
                                            WORK_WATER_NEG_READ, WORK_TISSUE_OVERFULL, WORK_AERO_REF_HEIGHT_FLOOR
    use ed_fast_integ_march,         only : surface_source_slopes_t
    use ed_fast_integ_stepper,          only : fast_step
+   use ed_fast_integ_radiation,     only : release_owed_longwave
    use ed_fast_state,           only : gather_patch, scatter_patch, accumulate_fast_to_slow,  &
                                        seed_start_canopy_air, plan_day_closes, close_cohort_day
    use ed_fast_forcing,         only : sample_window, site_forcing, patch_forcing, site_mean_displacement
@@ -341,6 +342,8 @@ contains
 
             call fast_step(cfg%dt_fast, cfg, poly%site%surface(is_p), sd%static, sd%forcing, sd%dynamic,  &
                            sd%out, sd%work)
+            !--- The slow step's last fast step: the longwave still owed leaves to the sky.
+            if (isub == nsub) call release_owed_longwave(cfg%dt_fast, sd%static%n, sd%dynamic, sd%out)
 
             !--- The step's work, area-weighted.
             do k = 1_ik, N_WORK

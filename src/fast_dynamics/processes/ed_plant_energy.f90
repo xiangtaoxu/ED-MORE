@@ -9,7 +9,7 @@
 !---~---
 module ed_plant_energy
    use ed_kinds,              only : wp, ik
-   use ed_constants,          only : tiny_num, stefan_boltzmann, latent_heat_vap_3ple, cp_liq, t_3ple
+   use ed_constants,          only : tiny_num, latent_heat_vap_3ple, cp_liq, t_3ple
    use ed_therm_lib,          only : enthalpy_vapor, tissue_surface_state, internal_energy_ice
    use ed_canopy_water,       only : canopy_water_out_t
    use ed_numerics,           only : supply_limit
@@ -47,10 +47,14 @@ module ed_plant_energy
       real(wp), allocatable :: g_bl_leaf(:), g_st_leaf(:)   ! [m/s]
       real(wp), allocatable :: abs_sw(:)      ! [W/m2]    the leaves' absorbed shortwave
       real(wp), allocatable :: abs_lw(:)      ! [W/m2]    the leaves' net longwave at the emission base
-      real(wp), allocatable :: lai(:)         ! [m2/m2]   cohort leaf area index
       real(wp), allocatable :: h_coeff_w(:)   ! [W/m2/K]  wood sensible-heat coefficient (pi*wai*wood_gbh*rho*cp)
       real(wp), allocatable :: abs_sw_wood(:), abs_lw_wood(:) ! [W/m2] the wood's absorbed SW and net LW
-      real(wp), allocatable :: wai(:)         ! [m2/m2]   cohort wood area index
+      !---~---
+      !   How each tissue's net longwave falls as it alone warms from the emission base, the slope S
+      ! of eq. (1): the two-stream's own, so the balance charges a warming tissue what the two-stream
+      ! would (thermal_response_t).
+      !---~---
+      real(wp), allocatable :: lw_slope_leaf(:), lw_slope_wood(:)   ! [W/m2/K]
       real(wp), allocatable :: leaf_hcap_per_dt(:), wood_hcap_per_dt(:)   ! [W/m2/K] cap/dt (tissue_hcap_per_dt)
       real(wp), allocatable :: t_leaf0(:), t_wood0(:) ! [K]      start-of-step tissue temperatures
       !---~---
@@ -82,12 +86,6 @@ module ed_plant_energy
       !---~---
       logical :: transp_held = .false.                ! hold transpiration at transp_net
       real(wp), allocatable :: transp_net(:)          ! [kg/m2 ground/s]
-      !---~---
-      !   Per-cohort longwave emissivities, the ones the radiation solver used, so each
-      ! tissue's emission slope 4*eps*sigma*T^3 matches the longwave it was given.
-      !---~---
-      real(wp), allocatable :: leaf_emiss(:)  ! [-]       leaf LW emissivity
-      real(wp), allocatable :: wood_emiss(:)  ! [-]       wood LW emissivity
       !---~---
       !   The heat-capacity inputs behind leaf_hcap_per_dt and wood_hcap_per_dt = (dry hcap +
       ! water mass*cp_liq)/dt (docs/science/vegetation_energy_dynamics.md eq. (8)). The water
@@ -178,7 +176,7 @@ contains
    elemental pure subroutine tissue_energy_balance(abs_sw, abs_lw, q_extra, h_coeff, lw_slope, dry, wet, f_wet, &
                                                    t_cas, t_parent, store_hcap_per_dt, t_store0, melt_room,  &
                                                    freeze_room, dt_temp, t_store, transp, surface_evap, dh,  &
-                                                   drnet, latent, dew)
+                                                   drnet, latent, dew, dt_mean)
       real(wp), intent(in)  :: abs_sw     ! [W/m2]   absorbed shortwave
       real(wp), intent(in)  :: abs_lw     ! [W/m2]   net longwave with the tissue at t_cas, the linearization base
       !---~---
@@ -187,7 +185,7 @@ contains
       !---~---
       real(wp), intent(in)  :: q_extra    ! [W/m2]
       real(wp), intent(in)  :: h_coeff    ! [W/m2/K] sensible-heat coefficient (sensible_heat_coeff)
-      real(wp), intent(in)  :: lw_slope   ! [W/m2/K] longwave emission slope (lw_emission_slope)
+      real(wp), intent(in)  :: lw_slope   ! [W/m2/K] the slope of its net longwave in its own temperature, S of eq. (1)
       type(latent_pathway_t), intent(in) :: dry   ! the stomatal pathway (transpiration)
       type(latent_pathway_t), intent(in) :: wet   ! the surface water's pathway, through the boundary layer only
       real(wp), intent(in)  :: f_wet      ! [-]      wetted fraction
@@ -210,6 +208,7 @@ contains
       real(wp), intent(out) :: latent     ! [W/m2]   the heat its store gains beyond its temperature: what melted its surface water
                                           !          (froze it if < 0), and what a held latent flux left in it
       type(dew_pathway_t), intent(in), optional :: dew   ! the dry share's pathway where its surface is saturated
+      real(wp), intent(out), optional :: dt_mean   ! [K] the step's mean offset from the canopy-air temperature
       real(wp) :: les_dry, ler_dry, les_wet, ler_wet, denom
       real(wp) :: numer, dt_avg, demand, ratio, dratio
       real(wp) :: les_free, ler_free, curve, dcurve, m_stom, m_surf
@@ -307,6 +306,7 @@ contains
       end if
       dh        = h_coeff * dt_avg
       drnet     = abs_sw + abs_lw - lw_slope * dt_avg
+      if (present(dt_mean)) dt_mean = dt_avg
    end subroutine tissue_energy_balance
 
    !---~---
@@ -501,7 +501,7 @@ contains
    pure subroutine canopy_tissue_energy(env, veg_surface, t_cas, q_cas, qsat_cas, dqsat_dt, qsat_ice, dqsat_ice_dt,  &
                                         rho, n, leaf_temp, wood_temp, leaf_latent, wood_latent, transp,              &
                                         leaf_surface_evap, wood_surface_evap, h_canopy, qw_canopy, transp_canopy,    &
-                                        veg_surface_evap, rnet_canopy)
+                                        veg_surface_evap, rnet_canopy, leaf_rise, wood_rise)
       type(plant_energy_env_t), intent(in)    :: env    ! the cohorts' energy-balance inputs
       type(canopy_water_out_t), intent(in)    :: veg_surface   ! the surface water's wetted fractions, conductances, capture
       real(wp),                 intent(in)    :: t_cas      ! [K]       canopy-air temperature
@@ -520,10 +520,16 @@ contains
       real(wp),                 intent(out)   :: transp_canopy      ! [kg/m2/s]  transpiration into it
       real(wp),                 intent(out)   :: veg_surface_evap   ! [kg/m2/s]  surface-water evaporation into it
       real(wp),                 intent(out)   :: rnet_canopy        ! [W/m2]     net radiation the canopy absorbs
+      !---~---
+      !   [K] Each tissue's mean temperature over the step above its start-of-step temperature, the
+      ! emission base: its emission rose by its slope times this, which the step's end routes to
+      ! the tissues around it, the ground and the sky ("Where the emission's change goes").
+      !---~---
+      real(wp),                 intent(inout) :: leaf_rise(:), wood_rise(:)
       type(latent_pathway_t) :: leaf_dry, leaf_wet, wood_dry, wood_wet
       type(dew_pathway_t)    :: leaf_dew
       real(wp)    :: q_def, h_evap, lw_slope, lw_slope_w, q_leaf, q_wood, exposed, q_def_s, slope_s
-      real(wp)    :: dtl, transp_i, dh, drnet, dtw, transp_w, dh_w, drnet_w
+      real(wp)    :: dtl, transp_i, dh, drnet, dtw, transp_w, dh_w, drnet_w, dt_mean, dt_mean_w
       integer(ik) :: i
       q_def  = qsat_cas - q_cas
       h_evap = enthalpy_vapor(t_cas)
@@ -583,12 +589,12 @@ contains
          call limit_film_pathway(wood_wet, veg_surface%f_wet_c(i), veg_surface%supply_wood(i))
          !---~---
          !   Each tissue's longwave about the emission the two-stream's abs_lw is net of, its own
-         ! start-of-step temperature t0: the slope at t0, and the net longwave
+         ! start-of-step temperature t0: the two-stream's slope there, and the net longwave
          ! abs_lw - slope*(T - t0), passed to the balance (linearized about t_cas) as
          ! abs_lw + slope*(t0 - t_cas) (vegetation_energy_dynamics.md, "The emission base").
          !---~---
-         lw_slope   = lw_emission_slope(env%leaf_emiss(i), env%t_leaf0(i), env%lai(i))
-         lw_slope_w = lw_emission_slope(env%wood_emiss(i), env%t_wood0(i), env%wai(i))
+         lw_slope   = env%lw_slope_leaf(i)
+         lw_slope_w = env%lw_slope_wood(i)
          !--- Wood: q_wood_net enters as q_extra, as qwflux_wl does for the leaf.
          call tissue_energy_balance(env%abs_sw_wood(i), env%abs_lw_wood(i) + lw_slope_w * (env%t_wood0(i) - t_cas), &
                                     exposed * q_wood,                                                            &
@@ -596,14 +602,16 @@ contains
                                     lw_slope_w, wood_dry, wood_wet, veg_surface%f_wet_c(i), t_cas, t_cas,              &
                                     env%wood_hcap_per_dt(i), env%t_wood0(i), env%wood_melt_room(i),             &
                                     env%wood_freeze_room(i), dtw, wood_temp(i), transp_w, wood_surface_evap(i), &
-                                    dh_w, drnet_w, wood_latent(i))
+                                    dh_w, drnet_w, wood_latent(i), dt_mean=dt_mean_w)
          call tissue_energy_balance(env%abs_sw(i), env%abs_lw(i) + lw_slope * (env%t_leaf0(i) - t_cas),            &
                                     exposed * q_leaf,                                                            &
                                     env%h_coeff_leaf(i),                                                         &
                                     lw_slope, leaf_dry, leaf_wet, veg_surface%f_wet_c(i), t_cas, wood_temp(i),          &
                                     env%leaf_hcap_per_dt(i), env%t_leaf0(i), env%leaf_melt_room(i),             &
                                     env%leaf_freeze_room(i), dtl, leaf_temp(i), transp_i, leaf_surface_evap(i), &
-                                    dh, drnet, leaf_latent(i), leaf_dew)
+                                    dh, drnet, leaf_latent(i), leaf_dew, dt_mean)
+         leaf_rise(i) = t_cas + dt_mean   - env%t_leaf0(i)
+         wood_rise(i) = t_cas + dt_mean_w - env%t_wood0(i)
          transp(i) = transp_i
          h_canopy         = h_canopy         + dh
          qw_canopy        = qw_canopy        + (transp_i + leaf_surface_evap(i)) * h_evap   ! what the leaf paid
@@ -797,13 +805,6 @@ contains
       real(wp) :: g_ev                                         ! [m/s]
       g_ev = effarea_evap * area_index * gbw
    end function leaf_surface_evap_coeff
-
-   !--- The longwave emission slope 4*eps*sigma*te^3*area_index, linearized about te (eq. (1)).
-   pure function lw_emission_slope(emiss, te, area_index) result(lw_slope)
-      real(wp), intent(in) :: emiss, te, area_index   ! [-], [K], [m2/m2] (LAI or WAI)
-      real(wp) :: lw_slope                             ! [W/m2/K]
-      lw_slope = 4.0_wp * emiss * stefan_boltzmann * te**3 * area_index
-   end function lw_emission_slope
 
    !---~---
    !   A latent pathway through conductance g (eq. (2)): h_vap*rho*g times the saturation

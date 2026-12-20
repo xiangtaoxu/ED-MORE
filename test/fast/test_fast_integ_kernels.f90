@@ -75,7 +75,7 @@ program test_fast_integ_kernels
    use ed_plant_hydr_lib,      only : tissue_psi_to_water, tissue_water_to_psi
    use ed_fast_state,          only : static_state_fixture
    use ed_test_fast_fixture,   only : fast_column_t, make_fast_column, kernel_record, reset_column, set_noon_forcing, &
-                                      frozen_record
+                                      frozen_record, kernel_lai, thin_tissue_slope
    use ed_test_assert,         only : check, check_true, test_report
    implicit none
 
@@ -143,8 +143,7 @@ contains
       worst = 0.0_wp
       do i = 1_ik, N
          dtl      = f%leaf_temp(i) - tcas
-         lw_slope = 4.0_wp * frozen%tissue%leaf_emiss(i) * stefan_boltzmann * frozen%tissue%t_leaf0(i) ** 3      &
-                    * frozen%tissue%lai(i)
+         lw_slope = frozen%tissue%lw_slope_leaf(i)
          le_slope = enthalpy_vapor(tcas) * frozen%cas%rho * frozen%tissue%g_transp_leaf(i) * dqdt
          le_ref   = enthalpy_vapor(tcas) * frozen%cas%rho * frozen%tissue%g_transp_leaf(i) * (qsat_c - qcas)
          resid = frozen%tissue%abs_sw(i) + frozen%tissue%abs_lw(i) - frozen%tissue%h_coeff_leaf(i) * dtl          &
@@ -174,14 +173,14 @@ contains
       frozen%tissue%g_transp_leaf(1) = 0.0_wp
       frozen%tissue%abs_lw(1) = 0.0_wp
       frozen%tissue%abs_sw(1) = 200.0_wp
-      frozen%tissue%lai(1) = 1.5_wp
-      frozen%tissue%h_coeff_leaf(1) = 2.0_wp * frozen%tissue%lai(1) * 0.03_wp * 1.2_wp * cp_air
+      frozen%tissue%lw_slope_leaf(1) = thin_tissue_slope(0.95_wp, 1.5_wp, frozen%tissue%t_leaf0(1))
+      frozen%tissue%h_coeff_leaf(1) = 2.0_wp * 1.5_wp * 0.03_wp * 1.2_wp * cp_air
       ys%cas_enthalpy = cas_temp_to_enthalpy(299.0_wp, 0.010_wp)
       ys%cas_shv      = 0.010_wp
       call surface_derivs(ys, frozen%cas, frozen%tissue, frozen%veg_surface, frozen%ground, 297.0_wp, 1_ik, f)
       tcas     = cas_enthalpy_to_temp(ys%cas_enthalpy, ys%cas_shv)
       t_leaf0  = frozen%tissue%t_leaf0(1)
-      lw_slope = 4.0_wp * frozen%tissue%leaf_emiss(1) * stefan_boltzmann * t_leaf0 ** 3 * frozen%tissue%lai(1)
+      lw_slope = frozen%tissue%lw_slope_leaf(1)
       expect   = tcas + (frozen%tissue%abs_sw(1) + lw_slope * (t_leaf0 - tcas))                                    &
                         / (frozen%tissue%h_coeff_leaf(1) + lw_slope)
       call check('surface_derivs: leaf T = tcas + (Rn + lw_slope (t_leaf0 - tcas))/(h + lw_slope)', f%leaf_temp(1), &
@@ -200,20 +199,21 @@ contains
       type(frozen_t)        :: frozen
       type(surface_state_t) :: ys
       type(surface_tend_t)  :: f
+      real(wp), parameter :: LAI_FALLING = 1.0e-20_wp   ! [m2/m2] what is left of the leaf
       real(wp) :: tcas, t_leaf0, lw_slope, expect
       print '(a)', 'test_falling_leaf_surface_water:'
       call kernel_record(col%site, col%cfg%pft%hydraulics, 1_ik, y, frozen)
       frozen%tissue%transp_held = .false.
-      frozen%tissue%lai(1) = 1.0e-20_wp
       frozen%tissue%abs_sw(1) = 0.0_wp
       frozen%tissue%abs_lw(1) = 0.0_wp
-      frozen%tissue%h_coeff_leaf(1)  = 2.0_wp * frozen%tissue%lai(1) * 0.03_wp * 1.2_wp * cp_air
-      frozen%tissue%g_transp_leaf(1) = 0.004_wp * frozen%tissue%lai(1)
-      frozen%tissue%wai(1) = 0.5_wp
+      frozen%tissue%h_coeff_leaf(1)  = 2.0_wp * LAI_FALLING * 0.03_wp * 1.2_wp * cp_air
+      frozen%tissue%g_transp_leaf(1) = 0.004_wp * LAI_FALLING
       frozen%tissue%h_coeff_w(1) = 10.0_wp
       frozen%tissue%wood_hcap_per_dt(1) = 1.0e4_wp / 900.0_wp
       frozen%tissue%t_leaf0(1) = 303.9_wp
       frozen%tissue%t_wood0(1) = 304.5_wp
+      frozen%tissue%lw_slope_leaf(1) = thin_tissue_slope(0.95_wp, LAI_FALLING, frozen%tissue%t_leaf0(1))
+      frozen%tissue%lw_slope_wood(1) = thin_tissue_slope(0.95_wp, 0.5_wp, frozen%tissue%t_wood0(1))
       frozen%veg_surface%f_wet_c(1) = 1.0_wp
       frozen%veg_surface%intercept_leaf(1) = -1.07e-12_wp            ! all the leaf's surface water, passed on
       frozen%veg_surface%transfer_lw(1)    =  1.07e-12_wp
@@ -224,7 +224,7 @@ contains
       call surface_derivs(ys, frozen%cas, frozen%tissue, frozen%veg_surface, frozen%ground, 297.0_wp, 1_ik, f)
       tcas     = cas_enthalpy_to_temp(ys%cas_enthalpy, ys%cas_shv)
       t_leaf0  = frozen%tissue%t_leaf0(1)
-      lw_slope = 4.0_wp * frozen%tissue%leaf_emiss(1) * stefan_boltzmann * t_leaf0 ** 3 * frozen%tissue%lai(1)
+      lw_slope = frozen%tissue%lw_slope_leaf(1)
       expect   = tcas + lw_slope * (t_leaf0 - tcas) / (frozen%tissue%h_coeff_leaf(1) + lw_slope)
       call check_true('surface_derivs: a falling leaf passing its surface water to its wood is charged nothing for it',      &
                       abs(f%leaf_temp(1) - expect) < 1.0e-8_wp, f%leaf_temp(1) - expect)
@@ -1224,7 +1224,8 @@ contains
       type(march_state_t), intent(out) :: y
       type(frozen_t),      intent(out) :: frozen
       real(wp),            intent(out) :: t_ground   ! [K]
-      real(wp) :: qsat
+      real(wp)    :: qsat
+      integer(ik) :: i
       call kernel_record(col%site, col%cfg%pft%hydraulics, n, y, frozen)
       t_ground = 296.0_wp
       frozen%tissue%transp_held = (k == 1_ik)
@@ -1247,9 +1248,9 @@ contains
          t_ground = 295.5_wp
       case (7_ik)
          frozen%veg_surface%f_wet_c     = 0.6_wp
-         frozen%veg_surface%g_surf_leaf = 0.01_wp * frozen%tissue%lai
+         frozen%veg_surface%g_surf_leaf = 0.01_wp * kernel_lai([(i, i = 1_ik, n)])
          frozen%veg_surface%g_surf_wood = 0.005_wp
-         frozen%tissue%wai              = 0.5_wp
+         frozen%tissue%lw_slope_wood    = thin_tissue_slope(0.95_wp, 0.5_wp, frozen%tissue%t_wood0)
          frozen%tissue%h_coeff_w        = 10.0_wp
          frozen%tissue%abs_sw_wood      = 30.0_wp
          frozen%tissue%wood_hcap_per_dt = 1.0e4_wp / 900.0_wp

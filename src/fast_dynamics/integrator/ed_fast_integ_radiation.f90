@@ -3,7 +3,10 @@
 !   ed_fast_integ_radiation -- the step's radiation: the sky (fast_forcing_t's) through the
 ! two-stream canopy onto the ground as the ground's stage left it, so the canopy, the ground's
 ! optics and its surface's balance see one ground (docs/science/canopy_radiation_transfer.md
-! §4, docs/science/ground_surface_layers.md, "The ground's radiation").
+! §4, docs/science/ground_surface_layers.md, "The ground's radiation"); and, at the step's end,
+! where the rise of the tissues' and the ground's emission within the step went
+! (route_emission_change; docs/science/vegetation_energy_dynamics.md, "Where the emission's
+! change goes").
 !---~---
 module ed_fast_integ_radiation
    use ed_kinds,             only : wp, ik
@@ -11,17 +14,18 @@ module ed_fast_integ_radiation
    use ed_config,            only : ed_config_t
    use ed_pft_params,        only : N_RAD_BAND_DEFAULT, RAD_VIS, RAD_NIR, RAD_LW
    use ed_canopy_radiation,  only : rad_env_t, rad_out_t, alloc_rad_env, ground_optics_env_t, canopy_radiation,  &
-                                    ground_optics
+                                    ground_optics, route_thermal_emission
    use ed_ground_optics,     only : ground_exposed_shares, ground_optics_mix, surface_shortwave, &
                                     snow_albedos
    use ed_patch_state_vars,  only : surface_layer_t
    use ed_ground_surface_params, only : N_POROUS, WATER_LAYER, N_SURFACE, BAND_VIS, BAND_NIR
    use ed_ground_surface_lib, only : soil_surface_albedo
-   use ed_fast_integ_types,  only : fast_static_state_t, fast_dynamic_state_t, fast_forcing_t
+   use ed_fast_integ_types,  only : fast_static_state_t, fast_dynamic_state_t, fast_forcing_t, fast_output_t
    implicit none
    private
 
    public :: canopy_ground_radiation
+   public :: route_emission_change, release_owed_longwave, owed_longwave
 
 contains
 
@@ -32,7 +36,9 @@ contains
    ! porous layers and the bare soil, each exposed over its share (ground_exposed_shares) at its own
    ! optics and temperature; the two-stream's lower boundary is their mix (ground_optics_mix).
    ! Cohorts arrive tallest first and the solver takes them bottom to top, in static%order, so
-   ! outputs go back through it.
+   ! outputs go back through it. Each tissue and the ground also absorb the longwave they are owed
+   ! from the last step (dynamic%lw_owed_*): a tissue as net longwave, the ground as longwave
+   ! reaching it, which its surfaces absorb at their own emissivities.
    !---~---
    subroutine canopy_ground_radiation(cfg, static, dynamic, pack, cover, porous_cover, crown_snow, forcing)
       type(ed_config_t),          intent(in)    :: cfg
@@ -53,6 +59,7 @@ contains
       real(wp)    :: share(N_SURFACE), share_soil
       real(wp)    :: g_share(N_GROUND), g_vis(N_GROUND), g_nir(N_GROUND), g_emiss(N_GROUND), g_temp(N_GROUND)
       real(wp)    :: beam_share(2)   ! [-] the sky's direct beam's share of each band's light (BAND_VIS, BAND_NIR)
+      real(wp)    :: lw_ground       ! [W/m2] the longwave reaching the ground, what it is owed included
       type(rad_env_t)           :: rf
       type(rad_out_t)           :: flux
       type(ground_optics_env_t) :: surf
@@ -130,7 +137,8 @@ contains
       call canopy_radiation(cfg%pft%optics, rf, ncoh, pft_bt, hgt_bt, lai_bt, wai_bt, tleaf_bt, twood_bt, flux, &
                             snow_cover=snow_bt,                                                                 &
                             snow_reflect=[cfg%surf_snow_reflect_vis, cfg%surf_snow_reflect_nir, 0.0_wp],       &
-                            snow_transmit=[cfg%surf_snow_transmit_vis, cfg%surf_snow_transmit_nir, 0.0_wp])
+                            snow_transmit=[cfg%surf_snow_transmit_vis, cfg%surf_snow_transmit_nir, 0.0_wp],    &
+                            response=forcing%thermal)
 
       !--- inverse-scatter: RT index j (bottom->top) maps to gather index static%order(j).
       forcing%apar = sum(flux%abs_leaf(RAD_VIS, 1:ncoh))      ! the leaves' absorbed PAR, for the diagnostics
@@ -139,14 +147,24 @@ contains
          forcing%abs_sw(ig)      = flux%abs_leaf(RAD_VIS, j) + flux%abs_leaf(RAD_NIR, j)   ! absorbed leaf SW
          forcing%abs_par(ig)     = flux%abs_leaf(RAD_VIS, j)                                          &
                                    / max(cfg%leaf_physiology%leaf_absorptance, tiny_num)   ! incident PAR
-         forcing%abs_lw(ig)      = flux%abs_leaf(RAD_LW, j)                  ! net leaf LW, its own emission included
+         !--- Net leaf LW, its own emission included, and what the last step's emission rise sent it.
+         forcing%abs_lw(ig)      = flux%abs_leaf(RAD_LW, j) + dynamic%lw_owed_leaf(ig)
          forcing%abs_sw_wood(ig) = flux%abs_wood(RAD_VIS, j) + flux%abs_wood(RAD_NIR, j)   ! absorbed wood SW
-         forcing%abs_lw_wood(ig) = flux%abs_wood(RAD_LW, j)                  ! net wood LW, its own emission included
+         forcing%abs_lw_wood(ig) = flux%abs_wood(RAD_LW, j) + dynamic%lw_owed_wood(ig)   ! net wood LW, the same
          forcing%par_top(ig)     = flux%incid_top(RAD_VIS, j)                ! PAR at the cohort's top
+         !--- How each tissue's net longwave falls as it warms, for its energy balance.
+         forcing%lw_slope_leaf(ig) = forcing%thermal%slope_leaf(j)
+         forcing%lw_slope_wood(ig) = forcing%thermal%slope_wood(j)
       end do
       forcing%abs_sw_ground = (flux%dn_ground(RAD_VIS) - flux%up_ground(RAD_VIS))                      &
                             + (flux%dn_ground(RAD_NIR) - flux%up_ground(RAD_NIR))
-      forcing%abs_lw_ground = flux%dn_ground(RAD_LW) - flux%up_ground(RAD_LW)   ! net ground LW, emission included
+      !--- Net ground LW, emission included, and what the last step's emission rise sent the ground.
+      forcing%abs_lw_ground = flux%dn_ground(RAD_LW) - flux%up_ground(RAD_LW) + dynamic%lw_owed_ground
+      !---~---
+      !   The ground is owed what it absorbs, so it reaches its surfaces as that over the ground's
+      ! emissivity: each surface takes its emissivity's part over its share, and together what is owed.
+      !---~---
+      lw_ground = flux%dn_ground(RAD_LW) + dynamic%lw_owed_ground / max(surf%soil_emiss, tiny_num)
       !---~---
       !   What each surface takes of the radiation reaching the ground, per unit of its exposed
       ! share, at its own optics: each layer's shortwave, whose longwave its own balance forms at
@@ -159,8 +177,8 @@ contains
       forcing%sw_surface(WATER_LAYER) = surface_shortwave(flux%dn_ground(RAD_VIS), flux%dn_ground(RAD_NIR), g_vis(1), &
                                                           g_nir(1))
       forcing%rnet_soil = surface_shortwave(flux%dn_ground(RAD_VIS), flux%dn_ground(RAD_NIR), g_vis(BARE), g_nir(BARE)) &
-                          + g_emiss(BARE) * (flux%dn_ground(RAD_LW) - stefan_boltzmann * g_temp(BARE) ** 4)
-      forcing%lw_down_ground = flux%dn_ground(RAD_LW)
+                          + g_emiss(BARE) * (lw_ground - stefan_boltzmann * g_temp(BARE) ** 4)
+      forcing%lw_down_ground = lw_ground
       forcing%par_per_w      = par_w_2_umol                    ! true VIS absorbed -> photon flux
       !---~---
       !   Top-of-canopy fluxes: each band's albedo times the incident it was formed from, kept as
@@ -173,5 +191,80 @@ contains
       forcing%sw_up_nir = flux%albedo(RAD_NIR) * forcing%sw_in_nir
       forcing%lw_up     = flux%albedo(RAD_LW)  * (rf%incid_beam(RAD_LW) + rf%incid_diff(RAD_LW))
    end subroutine canopy_ground_radiation
+
+   !---~---
+   !   route_emission_change -- where the rise of the emission within the step goes
+   ! (docs/science/vegetation_energy_dynamics.md, "Where the emission's change goes"). The
+   ! two-stream gave every tissue and the ground their longwave with all of them emitting at their
+   ! start-of-step temperatures. Over the step each tissue's emission rose by its slope times its
+   ! mean rise above that temperature, and the ground's by emit_ground; their own balances held
+   ! that. The thermal band's response (thermal_response_t) says what of it each other tissue and
+   ! the ground absorb and what leaves the canopy's top. The absorbers' energy is already committed
+   ! for the step, so they are owed it and absorb it over the next step (canopy_ground_radiation);
+   ! what leaves the top is this step's, and joins its upwelling longwave. escape is the rise less
+   ! what is owed, so the parts add up exactly; it is the response's own top flux to round-off.
+   ! With no response (a forcing built by hand) all of the rise leaves the top.
+   !---~---
+   subroutine route_emission_change(static, forcing, rise_leaf, rise_wood, emit_ground, dynamic, escape)
+      type(fast_static_state_t),  intent(in)    :: static
+      type(fast_forcing_t),       intent(in)    :: forcing        ! the step's longwave slopes and thermal response
+      real(wp),                   intent(in)    :: rise_leaf(:), rise_wood(:)   ! [K] each tissue's mean rise over the step
+      real(wp),                   intent(in)    :: emit_ground    ! [W/m2] the rise of the ground's emission
+      type(fast_dynamic_state_t), intent(inout) :: dynamic        ! the longwave owed, for the next step
+      real(wp),                   intent(out)   :: escape         ! [W/m2] the rise that left the canopy's top
+      real(wp)    :: rise_leaf_bt(static%n), rise_wood_bt(static%n), gain_leaf(static%n), gain_wood(static%n)
+      real(wp)    :: top
+      integer(ik) :: n, nr, j, i
+      n  = static%n
+      nr = forcing%thermal%n_coh
+      dynamic%lw_owed_leaf(1:n) = 0.0_wp
+      dynamic%lw_owed_wood(1:n) = 0.0_wp
+      do j = 1_ik, nr
+         i = static%order(j)
+         rise_leaf_bt(j) = rise_leaf(i)
+         rise_wood_bt(j) = rise_wood(i)
+      end do
+      call route_thermal_emission(forcing%thermal, nr, rise_leaf_bt(1:nr), rise_wood_bt(1:nr), emit_ground,      &
+                                  gain_leaf(1:nr), gain_wood(1:nr), dynamic%lw_owed_ground, top)
+      do j = 1_ik, nr
+         i = static%order(j)
+         dynamic%lw_owed_leaf(i) = gain_leaf(j)
+         dynamic%lw_owed_wood(i) = gain_wood(j)
+      end do
+      escape = emit_ground - dynamic%lw_owed_ground
+      do i = 1_ik, n
+         escape = escape + (forcing%lw_slope_leaf(i) * rise_leaf(i) - dynamic%lw_owed_leaf(i))                 &
+                         + (forcing%lw_slope_wood(i) * rise_wood(i) - dynamic%lw_owed_wood(i))
+      end do
+   end subroutine route_emission_change
+
+   !--- [W/m2] The longwave the patch's tissues and ground are owed.
+   pure function owed_longwave(n, dynamic) result(owed)
+      integer(ik),                intent(in) :: n         ! number of cohorts
+      type(fast_dynamic_state_t), intent(in) :: dynamic
+      real(wp) :: owed
+      owed = sum(dynamic%lw_owed_leaf(1:n)) + sum(dynamic%lw_owed_wood(1:n)) + dynamic%lw_owed_ground
+   end function owed_longwave
+
+   !---~---
+   !   release_owed_longwave -- at a slow step's last fast step, what the tissues and the ground
+   ! are still owed leaves to the sky with the step's upwelling longwave: the slow step may change
+   ! the cohorts, and its next fast step starts with nothing owed. The step's reported radiation
+   ! and the canopy's energy gain, which counted it as owed, give it up.
+   !---~---
+   subroutine release_owed_longwave(dt_fast, n, dynamic, out)
+      real(wp),                   intent(in)    :: dt_fast
+      integer(ik),                intent(in)    :: n         ! number of cohorts
+      type(fast_dynamic_state_t), intent(inout) :: dynamic
+      type(fast_output_t),        intent(inout) :: out
+      real(wp) :: owed
+      owed = owed_longwave(n, dynamic)
+      out%lw_escape = out%lw_escape + owed
+      out%rnet      = out%rnet      - owed
+      out%report%exports%heat_gain_canopy = out%report%exports%heat_gain_canopy - owed * dt_fast
+      dynamic%lw_owed_leaf(1:n) = 0.0_wp
+      dynamic%lw_owed_wood(1:n) = 0.0_wp
+      dynamic%lw_owed_ground    = 0.0_wp
+   end subroutine release_owed_longwave
 
 end module ed_fast_integ_radiation

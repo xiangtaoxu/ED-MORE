@@ -150,6 +150,10 @@ contains
       dynamic%soil           = poly%patch%soil(ip)
       dynamic%ground_surface = poly%patch%ground_surface(ip)
       dynamic%adapt_dt_last = poly%patch%adapt_dt_last(ip)   ! per-patch, not loop-carried
+      !--- A slow step starts with no longwave owed: the last one's end released what was (release_owed_longwave).
+      dynamic%lw_owed_leaf(1:ncoh) = 0.0_wp
+      dynamic%lw_owed_wood(1:ncoh) = 0.0_wp
+      dynamic%lw_owed_ground       = 0.0_wp
       do j = 1_ik, ncoh
          i = i0 + j - 1_ik
          !---~---
@@ -397,9 +401,7 @@ contains
          !---~---
          static%sap_volume(j)          = cohort%sapwood_carbon(i) * c2b / (1.0e3_wp * pft%wood_density(pf))
          static%root_resp_factor25(j)  = pft%root_resp_factor25(pf)
-         static%leaf_emissivity(j)     = pft%leaf_emissivity(pf)
          static%leaf_stomata_sides(j)        = pft%leaf_stomata_sides(pf)
-         static%wood_emissivity(j)     = pft%wood_emissivity(pf)
       end do
       end associate
       call ascending_order(static%height, ncoh, static%order)

@@ -20,6 +20,7 @@ module ed_fast_integ_types
    use ed_budget_check, only : budget_t
    use ed_canopy_aerodynamics, only : aero_args_t, aero_out_t, ensure_aero_out_capacity
    use ed_plant_energy,   only : plant_energy_env_t
+   use ed_canopy_radiation, only : thermal_response_t
    use ed_canopy_water,   only : canopy_water_out_t
    use ed_surface, only : surface_env_t
    use ed_water_layer, only : water_stage_out_t
@@ -74,7 +75,6 @@ module ed_fast_integ_types
       real(wp),    allocatable :: stem_resp_sapwood25(:)        ! [umol CO2/m3 sapwood/s @25C] gathered per-PFT
       real(wp),    allocatable :: sap_volume(:)                 ! [m3/plant] sapwood volume (stem respiration)
       real(wp),    allocatable :: root_resp_factor25(:)         ! [umol CO2/kgC root/s @25C] gathered per-PFT
-      real(wp),    allocatable :: leaf_emissivity(:), wood_emissivity(:)   ! [-] gathered per-PFT (tissue longwave)
       real(wp),    allocatable :: leaf_stomata_sides(:)                          ! [-] gathered per-PFT: leaf sides with stomata
       real(wp),    allocatable :: leaf_area(:), nplant(:), diameter(:), broot(:)   ! [m2/plant],[plant/m2],[cm],[kgC/plant]
       real(wp),    allocatable :: bleaf(:), bsap(:), sap_area(:)              ! [kgC/plant],[kgC/plant],[m2] (hydraulics)
@@ -158,6 +158,14 @@ module ed_fast_integ_types
       real(wp), allocatable      :: leaf_surf_water(:) ! [kg/m2 ground] leaf surface water
       real(wp), allocatable      :: wood_surf_water(:) ! [kg/m2 ground] wood surface water
       !---~---
+      !   The longwave each cohort's leaves and wood, and the ground, are owed: what the rise of the
+      ! others' emission within the last step sent them, which they absorb over this one
+      ! (route_emission_change; docs/science/vegetation_energy_dynamics.md, "Where the emission's
+      ! change goes"). Carried from step to step within a slow step and zero at its start.
+      !---~---
+      real(wp), allocatable      :: lw_owed_leaf(:), lw_owed_wood(:)   ! [W/m2 ground]
+      real(wp)                   :: lw_owed_ground = 0.0_wp            ! [W/m2]
+      !---~---
       !   Warm start for the adaptive march (docs/science/numerical_scheme.md §3, `esdirk2`): the step
       ! that seeds the next dt_fast's first sub-step; 0 = no history, start from dt_fast.
       !---~---
@@ -219,6 +227,15 @@ module ed_fast_integ_types
                                                         ! model applies leaf_absorptance itself (photosynthesis)
       real(wp)              :: apar          = 0.0_wp   ! [W/m2] PAR (VIS) the leaves absorbed, all cohorts
       real(wp), allocatable :: abs_sw_wood(:), abs_lw_wood(:) ! [W/m2] absorbed SW / net LW per cohort (wood energy)
+      !---~---
+      !   The slope of each tissue's net longwave in its own temperature (the leaf's and wood's
+      ! balance, eq. (1) of vegetation_energy_dynamics.md), and the thermal band's response the
+      ! step's end routes the emission's change through, its cohorts bottom to top
+      ! (thermal_response_t). A record built by hand has neither: no slope, and every change of
+      ! emission leaving to the sky.
+      !---~---
+      real(wp), allocatable :: lw_slope_leaf(:), lw_slope_wood(:)   ! [W/m2/K] per cohort
+      type(thermal_response_t) :: thermal
       real(wp), allocatable :: par_top(:)               ! [W/m2] PAR (VIS) reaching the cohort's top: the
                                                         ! phenology PAR cue's driver (canopy light gradient)
    end type fast_forcing_t
@@ -465,7 +482,9 @@ module ed_fast_integ_types
       real(wp), allocatable :: psi_leaf_coh(:)    ! [MPa] the leaf potential at state^n (daily-max accumulator)
       real(wp)              :: le_flux = 0.0_wp   ! [W/m2] CAS -> atmosphere latent heat (ET), the step's mean
       real(wp)              :: h_flux  = 0.0_wp   ! [W/m2] CAS -> atmosphere sensible heat, the step's mean
-      real(wp)              :: rnet    = 0.0_wp   ! [W/m2] net radiation the canopy and ground booked, the step's mean
+      real(wp)              :: rnet    = 0.0_wp   ! [W/m2] net radiation at the canopy's top, the step's mean
+      !--- [W/m2] The rise of the emission within the step that left the canopy's top (route_emission_change).
+      real(wp)              :: lw_escape = 0.0_wp
       logical               :: capture = .false.  ! fill cdiag; off, nothing extra is computed
       real(wp), allocatable :: cdiag(:,:)         ! (N_CO_FAST_ROWS, cohort) per-cohort diagnostics
    end type fast_output_t
@@ -522,7 +541,7 @@ contains
                static%leaf_width(n), static%branch_diam(n), static%aboveground_frac(n),                   &
                static%is_woody(n), static%is_moss(n), static%stem_resp_factor25(n), static%root_resp_factor25(n), &
                static%stem_resp_sapwood25(n), static%sap_volume(n),                                         &
-               static%leaf_emissivity(n), static%wood_emissivity(n), static%leaf_stomata_sides(n),                  &
+               static%leaf_stomata_sides(n),                                                                   &
                static%leaf_area(n), static%nplant(n),                                                          &
                static%diameter(n), static%broot(n), static%bleaf(n), static%bsap(n), static%sap_area(n),           &
                static%bwood(n), static%vcmax25(n), static%rd25(n), static%dmax_psi_leaf(n))
@@ -545,8 +564,6 @@ contains
       static%root_resp_factor25 = 0.0_wp
       static%stem_resp_sapwood25 = 0.0_wp
       static%sap_volume = 0.0_wp
-      static%leaf_emissivity = 1.0_wp
-      static%wood_emissivity = 1.0_wp
       static%leaf_stomata_sides = 1.0_wp
       static%leaf_area = 0.0_wp
       static%nplant = 0.0_wp
@@ -599,6 +616,7 @@ contains
       allocate(dynamic%leaf_surf_fliq(n_coh), dynamic%wood_surf_fliq(n_coh))
       allocate(dynamic%leaf_water_mass(n_coh), dynamic%wood_water_mass(n_coh))
       allocate(dynamic%leaf_surf_water(n_coh), dynamic%wood_surf_water(n_coh))
+      allocate(dynamic%lw_owed_leaf(n_coh), dynamic%lw_owed_wood(n_coh), source=0.0_wp)
       dynamic%leaf_energy      = 0.0_wp    ! scratch seed: the gather sets it, a column fixture with tissue_temp_to_energy
       dynamic%wood_energy      = 0.0_wp
       dynamic%leaf_temp        = leaf_temp0
@@ -622,11 +640,12 @@ contains
          if (size(dynamic%leaf_temp) >= n_coh) return
          deallocate(dynamic%leaf_energy, dynamic%wood_energy, dynamic%leaf_temp, dynamic%wood_temp,             &
                     dynamic%leaf_water_mass, dynamic%wood_water_mass, dynamic%leaf_surf_water, dynamic%wood_surf_water)
-         deallocate(dynamic%leaf_surf_fliq, dynamic%wood_surf_fliq)
+         deallocate(dynamic%leaf_surf_fliq, dynamic%wood_surf_fliq, dynamic%lw_owed_leaf, dynamic%lw_owed_wood)
       end if
       allocate(dynamic%leaf_energy(n_coh), dynamic%wood_energy(n_coh), dynamic%leaf_temp(n_coh),               &
                dynamic%wood_temp(n_coh), dynamic%leaf_water_mass(n_coh), dynamic%wood_water_mass(n_coh),        &
-               dynamic%leaf_surf_water(n_coh), dynamic%wood_surf_water(n_coh), source=0.0_wp)
+               dynamic%leaf_surf_water(n_coh), dynamic%wood_surf_water(n_coh), dynamic%lw_owed_leaf(n_coh),      &
+               dynamic%lw_owed_wood(n_coh), source=0.0_wp)
       allocate(dynamic%leaf_surf_fliq(n_coh), dynamic%wood_surf_fliq(n_coh), source=1.0_wp)
    end subroutine ensure_dynamic_capacity
 
@@ -640,10 +659,11 @@ contains
       if (allocated(forcing%abs_sw)) then
          if (size(forcing%abs_sw) >= n) return
          deallocate(forcing%abs_sw, forcing%abs_lw, forcing%abs_par, forcing%abs_sw_wood, forcing%abs_lw_wood,  &
-                    forcing%par_top)
+                    forcing%par_top, forcing%lw_slope_leaf, forcing%lw_slope_wood)
       end if
       allocate(forcing%abs_sw(n), forcing%abs_lw(n), forcing%abs_par(n), forcing%abs_sw_wood(n),               &
                forcing%abs_lw_wood(n), forcing%par_top(n))
+      allocate(forcing%lw_slope_leaf(n), forcing%lw_slope_wood(n), source=0.0_wp)
    end subroutine ensure_forcing_capacity
 
    !---~---

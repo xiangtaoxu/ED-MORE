@@ -6,8 +6,11 @@
 ! the ground's reflectance and emission, the lower boundary (§4). canopy_radiation blends
 ! each cohort's leaf and wood optics (§2), solves each band by the adding method
 ! (solve_band, layer_rt; §3) and splits each cohort's absorbed radiation into leaves and
-! wood, each tissue emitting at its own temperature (§4). The per-PFT optics table is
-! built at load (ed_pft_derive).
+! wood, each tissue emitting at its own temperature (§4). The thermal band is linear in what
+! its emitters emit, so its solve also leaves the band's response (thermal_response_t): how a
+! tissue's own net longwave falls as it warms, and where a rise of any emitter's emission
+! goes (route_thermal_emission; §4, "The thermal band's response"). The per-PFT optics table
+! is built at load (ed_pft_derive).
 !---~---
 module ed_canopy_radiation
    use ed_kinds,          only : wp, ik
@@ -21,6 +24,7 @@ module ed_canopy_radiation
    public :: ground_optics
    public :: canopy_radiation
    public :: rad_env_t, rad_out_t, ground_optics_env_t, alloc_rad_env
+   public :: thermal_response_t, route_thermal_emission
    public :: layer_beam_sources   ! used only by the tests
 
    !---~---
@@ -72,6 +76,32 @@ module ed_canopy_radiation
       real(wp)              :: soil_emiss = 0.95_wp   ! [-] thermal emissivity of the ground
       real(wp)              :: soil_temp  = 298.0_wp  ! [K] ground (skin) temperature
    end type ground_optics_env_t
+
+   !---~---
+   !   The thermal band's response, kept from its solve
+   ! (docs/science/canopy_radiation_transfer.md §4, "The thermal band's response"). The band is
+   ! linear in its sources, so a rise of the emitters' emission moves every flux by the same
+   ! solve with that rise as the only source. Per layer: its diffuse operators, the reflectance
+   ! of everything below it, and the net longwave it loses per unit rise of its own blackbody
+   ! emission (less than its two faces' emission by what the layers around it and the ground
+   ! reflect back). Per cohort, bottom to top: its layer, each tissue's share of what the layer
+   ! absorbs, the emission of each per unit of its sigma T^4, the slope of that sigma T^4 in its
+   ! temperature, and the slope of its own net longwave. A record never filled is a patch with
+   ! no canopy over a black ground: every rise leaves to the sky.
+   !---~---
+   type :: thermal_response_t
+      integer(ik) :: n_layer = 0_ik, n_coh = 0_ik     ! layers, cohorts
+      real(wp)    :: grnd_refl = 0.0_wp               ! [-] the ground's longwave reflectance
+      real(wp), allocatable :: rdd(:), tdd(:), adiff(:)   ! (layer) [-] diffuse reflectance, transmittance, absorptance
+      real(wp), allocatable :: refl_below(:)          ! (layer) [-] reflectance of the ground and the layers below it
+      real(wp), allocatable :: self_loss(:)           ! (layer) [-] net longwave lost per unit rise of its sigma T^4
+      integer(ik), allocatable :: layer(:)            ! (cohort) its layer
+      real(wp), allocatable :: share_leaf(:), share_wood(:)   ! (cohort) [-] each tissue's share of its layer's absorption
+      real(wp), allocatable :: emit_leaf(:), emit_wood(:)     ! (cohort) [-] each tissue's emission per unit of its sigma T^4
+      real(wp), allocatable :: bb_leaf(:), bb_wood(:)         ! (cohort) [W/m2/K] 4 sigma T^3 of each tissue
+      !--- [W/m2/K] How each tissue's net longwave falls as it alone warms: -d(abs_leaf)/dT, -d(abs_wood)/dT.
+      real(wp), allocatable :: slope_leaf(:), slope_wood(:)   ! (cohort)
+   end type thermal_response_t
 
 contains
 
@@ -225,7 +255,7 @@ contains
    !---~---
    subroutine solve_band(ncoh, etai, omega, beta, omega_beam, beta0, kdir, emission, incid_beam, &
                          incid_diff, grnd_refl, grnd_emiss, has_beam, has_emission,           &
-                         absorbed, beam_hit, incident, dn_ground, up_ground, albedo)
+                         absorbed, beam_hit, incident, dn_ground, up_ground, albedo, response)
       integer(ik), intent(in)  :: ncoh   ! number of layers (one cohort, or a group of equally tall cohorts)
       real(wp),    intent(in)  :: etai(ncoh), omega(ncoh), beta(ncoh)   ! [m2/m2] area index; [-] diffuse optics
       real(wp),    intent(in)  :: omega_beam(ncoh), beta0(ncoh), kdir(ncoh) ! [-] the beam's scattering and extinction
@@ -235,6 +265,7 @@ contains
       real(wp),    intent(out) :: absorbed(ncoh), incident(ncoh)   ! [W/m2] absorbed; beam + down diffuse at the top
       real(wp),    intent(out) :: beam_hit(ncoh)                   ! [W/m2] beam the layer intercepts
       real(wp),    intent(out) :: dn_ground, up_ground, albedo     ! [W/m2], [W/m2], [-]
+      type(thermal_response_t), intent(inout), optional :: response   ! a thermal band's operators, kept
 
       real(wp), dimension(ncoh)   :: rdd, tdd, sup, sdn          ! layer R/T + up/down sources
       real(wp), dimension(ncoh)   :: adiff, beam_up, beam_dn, emit_face   ! its absorptance, scattered beam, emission per face
@@ -313,7 +344,129 @@ contains
       albedo    = 0.0_wp
       incid_tot = incid_beam + incid_diff
       if (incid_tot > tiny_num) albedo = utop(ncoh) / incid_tot
+      if (present(response) .and. has_emission) call keep_layer_response(ncoh, rdd, tdd, adiff, rbel, grnd_refl, response)
    end subroutine solve_band
+
+   !---~---
+   !   Keep a thermal band's layer operators (thermal_response_t), and each layer's net loss per
+   ! unit rise of its own blackbody emission B. The layer emits adiff B from each face. What
+   ! leaves its top meets the layers above, of reflectance refl_above seen from below (the sky
+   ! reflects nothing); what leaves its bottom meets the ground and the layers below, refl_below.
+   ! With U and D the fluxes leaving its top and bottom per unit of adiff B, reflections included,
+   !    U = 1 + rdd refl_above U + tdd refl_below D,   D = 1 + rdd refl_below D + tdd refl_above U,
+   ! the layer takes back adiff (refl_above U + refl_below D) of them, so it loses
+   ! adiff (2 - adiff (refl_above U + refl_below D)).
+   !---~---
+   pure subroutine keep_layer_response(nlayer, rdd, tdd, adiff, rbel, grnd_refl, response)
+      integer(ik), intent(in) :: nlayer
+      real(wp),    intent(in) :: rdd(nlayer), tdd(nlayer), adiff(nlayer)   ! [-] the layers' diffuse operators
+      real(wp),    intent(in) :: rbel(0:nlayer)   ! [-] reflectance of the ground and layers 1..i
+      real(wp),    intent(in) :: grnd_refl        ! [-]
+      type(thermal_response_t), intent(inout) :: response
+      real(wp)    :: refl_above, up, down, det
+      integer(ik) :: i
+      response%n_layer   = nlayer
+      response%grnd_refl = grnd_refl
+      refl_above = 0.0_wp
+      do i = nlayer, 1_ik, -1_ik
+         response%rdd(i)   = rdd(i)
+         response%tdd(i)   = tdd(i)
+         response%adiff(i) = adiff(i)
+         response%refl_below(i) = rbel(i-1)
+         det  = (1.0_wp - rdd(i) * refl_above) * (1.0_wp - rdd(i) * rbel(i-1)) - tdd(i) ** 2 * refl_above * rbel(i-1)
+         up   = (1.0_wp - rdd(i) * rbel(i-1) + tdd(i) * rbel(i-1)) / det
+         down = (1.0_wp - rdd(i) * refl_above + tdd(i) * refl_above) / det
+         response%self_loss(i) = adiff(i) * (2.0_wp - adiff(i) * (refl_above * up + rbel(i-1) * down))
+         !--- The reflectance of layers i..top seen from below, for the layer beneath.
+         refl_above = rdd(i) + tdd(i) ** 2 * refl_above / (1.0_wp - rdd(i) * refl_above)
+      end do
+   end subroutine keep_layer_response
+
+   !--- Size a thermal response for n cohorts, so for up to n layers; its arrays only grow.
+   pure subroutine size_thermal_response(response, n)
+      type(thermal_response_t), intent(inout) :: response
+      integer(ik),              intent(in)    :: n
+      if (allocated(response%rdd)) then
+         if (size(response%rdd) >= n) return
+         deallocate(response%rdd, response%tdd, response%adiff, response%refl_below, response%self_loss,       &
+                    response%layer, response%share_leaf, response%share_wood, response%emit_leaf,              &
+                    response%emit_wood, response%bb_leaf, response%bb_wood, response%slope_leaf, response%slope_wood)
+      end if
+      allocate(response%rdd(n), response%tdd(n), response%adiff(n), response%refl_below(n), response%self_loss(n))
+      allocate(response%layer(n), response%share_leaf(n), response%share_wood(n), response%emit_leaf(n),        &
+               response%emit_wood(n), response%bb_leaf(n), response%bb_wood(n), response%slope_leaf(n),        &
+               response%slope_wood(n))
+   end subroutine size_thermal_response
+
+   !---~---
+   !   Where a rise of the emitters' emission goes (docs/science/canopy_radiation_transfer.md §4,
+   ! eqs. (17)-(19)): the thermal band's solve again, on the operators kept from it, with the
+   ! rise as its only source. Each tissue's sigma T^4 rises by 4 sigma T^3 times its temperature
+   ! rise; its layer's source rises by its members' rises, weighted as the layer's emission is;
+   ! the ground's emission rises by emit_ground. Every tissue then absorbs its share of what its
+   ! layer takes of the changed light and is charged its own emission's rise (eqs. (14)-(15)),
+   ! which changes its net longwave by -slope * rise of its own doing and by what the others'
+   ! rises send it. Only the second is returned (gain_leaf, gain_wood): the first is the tissue's
+   ! own, which its energy balance holds. The ground absorbs gain_ground of the longwave the
+   ! canopy sends down, its own emission's rise apart, and escape leaves the canopy's top. The
+   ! parts add up: sum(slope * rise) + emit_ground = sum(gain) + gain_ground + escape, to
+   ! round-off. The cohorts are the solve's, bottom to top.
+   !---~---
+   pure subroutine route_thermal_emission(response, ncoh, rise_leaf, rise_wood, emit_ground, gain_leaf, gain_wood, &
+                                          gain_ground, escape)
+      type(thermal_response_t), intent(in)  :: response
+      integer(ik),              intent(in)  :: ncoh                         ! the solve's cohorts (response%n_coh)
+      real(wp),                 intent(in)  :: rise_leaf(ncoh), rise_wood(ncoh)   ! [K] each tissue's temperature rise
+      real(wp),                 intent(in)  :: emit_ground                  ! [W/m2] the rise of the ground's emission
+      real(wp),                 intent(out) :: gain_leaf(ncoh), gain_wood(ncoh)   ! [W/m2] sent to each tissue by the others
+      real(wp),                 intent(out) :: gain_ground                  ! [W/m2] absorbed by the ground
+      real(wp),                 intent(out) :: escape                       ! [W/m2] leaving the canopy's top
+      real(wp), dimension(max(response%n_layer, 1_ik)) :: source, emitted, face, taken
+      real(wp), dimension(0:max(response%n_layer, 1_ik)) :: sbel
+      real(wp)    :: denom, din, dbot, uup, bb_l, bb_w
+      integer(ik) :: nl, i, il
+      nl = response%n_layer
+      !--- Each layer's source, the rise of its blackbody emission, and what its members emit more.
+      source(1:nl)  = 0.0_wp
+      emitted(1:nl) = 0.0_wp
+      do i = 1_ik, ncoh
+         il   = response%layer(i)
+         bb_l = response%bb_leaf(i) * rise_leaf(i)
+         bb_w = response%bb_wood(i) * rise_wood(i)
+         source(il)  = source(il)  + response%share_leaf(i) * bb_l + response%share_wood(i) * bb_w
+         emitted(il) = emitted(il) + response%emit_leaf(i) * bb_l + response%emit_wood(i) * bb_w
+      end do
+      !--- Bottom-up: the upward source of the ground and layers 1..i, as solve_band sums it.
+      sbel(0) = emit_ground
+      do i = 1_ik, nl
+         face(i) = response%adiff(i) * source(i)
+         denom   = 1.0_wp - response%refl_below(i) * response%rdd(i)
+         sbel(i) = face(i) + response%tdd(i) * (sbel(i-1) + response%refl_below(i) * face(i)) / denom
+      end do
+      !---~---
+      !   Top-down, no light entering from the sky: what each layer takes of the diffuse light at
+      ! its two faces, less what left its faces, plus all its members emitted more: the change of
+      ! what its members share.
+      !---~---
+      escape      = sbel(nl)
+      gain_ground = 0.0_wp
+      din = 0.0_wp
+      do i = nl, 1_ik, -1_ik
+         denom    = 1.0_wp - response%rdd(i) * response%refl_below(i)
+         dbot     = (response%tdd(i) * din + face(i) + response%rdd(i) * sbel(i-1)) / denom
+         uup      = sbel(i-1) + response%refl_below(i) * dbot
+         taken(i) = response%adiff(i) * (din + uup) - 2.0_wp * face(i) + emitted(i)
+         din      = dbot
+      end do
+      if (nl >= 1_ik) gain_ground = (1.0_wp - response%grnd_refl) * din
+      do i = 1_ik, ncoh
+         il = response%layer(i)
+         gain_leaf(i) = response%share_leaf(i) * taken(il)                                                    &
+                        + (response%slope_leaf(i) - response%emit_leaf(i) * response%bb_leaf(i)) * rise_leaf(i)
+         gain_wood(i) = response%share_wood(i) * taken(il)                                                    &
+                        + (response%slope_wood(i) - response%emit_wood(i) * response%bb_wood(i)) * rise_wood(i)
+      end do
+   end subroutine route_thermal_emission
 
    !---~---
    !   Diffuse reflectance rdd, transmittance tdd and absorptance adiff = 1 - rdd - tdd of a
@@ -410,7 +563,7 @@ contains
    ! band, is the share of each cohort's leaves and wood the crowns' snow covers.
    !---~---
    subroutine canopy_radiation(optics, forcing, ncoh, pft, height, lai, wai, leaf_temp, wood_temp, flux,      &
-                               snow_cover, snow_reflect, snow_transmit)
+                               snow_cover, snow_reflect, snow_transmit, response)
       type(rad_pft_optics_t), intent(in)  :: optics     ! the per-PFT optics table
       type(rad_env_t),    intent(in)  :: forcing        ! per-band incident radiation and ground boundary
       integer(ik),            intent(in)  :: ncoh       ! number of cohorts
@@ -421,6 +574,7 @@ contains
       type(rad_out_t),       intent(out) :: flux        ! absorbed, incident and ground fluxes, and the albedo
       real(wp), optional,     intent(in)  :: snow_cover(ncoh)   ! [-] the crowns' snow's cover of each cohort
       real(wp), optional,     intent(in)  :: snow_reflect(:), snow_transmit(:)   ! (band) [-] the snow's optics
+      type(thermal_response_t), optional, intent(inout) :: response   ! the thermal band's response, kept
 
       real(wp), dimension(max(ncoh,1)) :: elai, ewai, etai, omega, beta, beta0, kdir, leaf_frac
       real(wp), dimension(max(ncoh,1)) :: omega_beam, beam_leaf_frac
@@ -437,20 +591,28 @@ contains
       real(wp)    :: kleaf_pft(size(optics%lidf, 2)), kwood_pft(size(optics%lidf, 2))
       logical     :: kdir_done(size(optics%lidf, 2))
       real(wp)    :: gc_l, dn_ground, up_ground, albedo, incid_tot, beam_abs_l
+      real(wp)    :: share                     ! [-] a tissue's share of its layer's absorbed diffuse light
       integer(ik) :: b, i, ip
 
       call alloc_rad_out(flux, forcing%n_band, ncoh)
 
-      !--- No resolvable cohorts: all radiation reaches the ground.
+      !--- No resolvable cohorts: all radiation reaches the ground, and its emission the sky.
       if (ncoh < 1_ik) then
          do b = 1_ik, forcing%n_band
             incid_tot = forcing%incid_beam(b) + forcing%incid_diff(b)
             flux%dn_ground(b) = incid_tot
             flux%up_ground(b) = forcing%grnd_emiss(b) + forcing%grnd_refl(b) * incid_tot
             if (incid_tot > tiny_num) flux%albedo(b) = flux%up_ground(b) / incid_tot
+            if (present(response) .and. optics%has_emission(b)) then
+               response%n_layer   = 0_ik
+               response%n_coh     = 0_ik
+               response%grnd_refl = forcing%grnd_refl(b)
+            end if
          end do
          return
       end if
+
+      if (present(response)) call size_thermal_response(response, ncoh)
 
       !--- Clumping-corrected leaf & wood area indices (per cohort); total etai.
       do i = 1_ik, ncoh
@@ -615,7 +777,42 @@ contains
                          emis_l(1:nlayer), forcing%incid_beam(b), forcing%incid_diff(b),        &
                          forcing%grnd_refl(b), forcing%grnd_emiss(b), optics%has_beam(b),        &
                          optics%has_emission(b), abs_l(1:nlayer), hit_l(1:nlayer),              &
-                         inc_l(1:nlayer), dn_ground, up_ground, albedo)
+                         inc_l(1:nlayer), dn_ground, up_ground, albedo, response)
+
+         if (present(response) .and. optics%has_emission(b)) then
+            response%n_coh = ncoh
+            !---~---
+            !   Each tissue in the response. Its share of what its layer absorbs is the weight its
+            ! sigma T^4 has in the layer's emission: leaf_frac within the cohort, times the
+            ! cohort's absorptivity-weighted area within a layer of several. Its emission is
+            ! emit per unit of its sigma T^4, which rises by 4 sigma T^3 per kelvin. Warming it
+            ! alone raises its own emission by emit and the layer's source by its share, of which
+            ! the layer loses self_loss and the tissue bears its share again; the rest of its
+            ! emission's rise it takes back as its share of what the layer's members emit (eq. (17)).
+            !---~---
+            do i = 1_ik, ncoh
+               ip = pft(i)
+               il = lyr(i)
+               share = 1.0_wp
+               if (nmemb(il) /= 1_ik) then
+                  share = 0.0_wp
+                  if (wsum_l(il) > tiny_num) share = wabs(i) / wsum_l(il)
+               end if
+               response%layer(i)      = il
+               response%share_leaf(i) = share * leaf_frac(i)
+               response%share_wood(i) = share * (1.0_wp - leaf_frac(i))
+               response%emit_leaf(i)  = 2.0_wp * (1.0_wp - optics%omega_leaf(b,ip)) * elai(i)
+               response%emit_wood(i)  = 2.0_wp * (1.0_wp - optics%omega_wood(b,ip)) * ewai(i)
+               response%bb_leaf(i)    = 4.0_wp * stefan_boltzmann * leaf_temp(i) ** 3
+               response%bb_wood(i)    = 4.0_wp * stefan_boltzmann * wood_temp(i) ** 3
+               response%slope_leaf(i) = response%bb_leaf(i)                                                    &
+                                        * (response%emit_leaf(i) * (1.0_wp - response%share_leaf(i))          &
+                                           + response%share_leaf(i) ** 2 * response%self_loss(il))
+               response%slope_wood(i) = response%bb_wood(i)                                                    &
+                                        * (response%emit_wood(i) * (1.0_wp - response%share_wood(i))          &
+                                           + response%share_wood(i) ** 2 * response%self_loss(il))
+            end do
+         end if
 
          !---~---
          !   The solve's absorbed flux is net of the layer's emission. Every element of a layer

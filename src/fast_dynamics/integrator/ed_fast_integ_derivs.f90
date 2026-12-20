@@ -112,7 +112,7 @@ contains
       senv%press      = cas%press
       senv%t_soil_top = t_ground
       call ground_surface_exchange(senv, f%h_ground, f%le_ground, f%g_top, f%ground_rad, f%stores, f%stack_newton,  &
-                                   f%stack_fallback, f%stack_sweep_cap)
+                                   f%stack_fallback, f%stack_sweep_cap, f%ground_emit)
 
       f%src_enth   = coh_h + coh_qw + f%h_ground + f%le_ground
       f%src_vap    = coh_transp + coh_surface_evap + ground%soil_evap
@@ -200,7 +200,7 @@ contains
       call canopy_tissue_energy(tissue, veg_surface, tcas, qcas, qsat_c, dqdt, qsat_i, dqdt_i, cas%rho, n,            &
                                 f%leaf_temp, f%wood_temp, f%leaf_latent, f%wood_latent, f%transp_c,                  &
                                 f%leaf_surface_evap, f%wood_surface_evap, coh_h, coh_qw, coh_transp, coh_surface_evap, &
-                                coh_rnet)
+                                coh_rnet, f%leaf_rise, f%wood_rise)
    end subroutine canopy_tissue_part
 
    pure subroutine ensure_surface_tend(f, n)
@@ -208,11 +208,15 @@ contains
       integer(ik),          intent(in)    :: n
       if (allocated(f%leaf_temp) .and. allocated(f%wood_temp) .and. allocated(f%transp_c) .and.   &
           allocated(f%leaf_surface_evap) .and. allocated(f%wood_surface_evap) .and.                &
-          allocated(f%leaf_latent) .and. allocated(f%wood_latent)) then
+          allocated(f%leaf_latent) .and. allocated(f%wood_latent) .and.                            &
+          allocated(f%leaf_rise) .and. allocated(f%wood_rise)) then
          if (size(f%leaf_temp) == n .and. size(f%wood_temp) == n .and. size(f%transp_c) == n .and. &
              size(f%leaf_surface_evap) == n .and. size(f%wood_surface_evap) == n .and.             &
-             size(f%leaf_latent) == n .and. size(f%wood_latent) == n) return
+             size(f%leaf_latent) == n .and. size(f%wood_latent) == n .and.                         &
+             size(f%leaf_rise) == n .and. size(f%wood_rise) == n) return
       end if
+      if (allocated(f%leaf_rise))      deallocate(f%leaf_rise)
+      if (allocated(f%wood_rise))      deallocate(f%wood_rise)
       if (allocated(f%leaf_latent))    deallocate(f%leaf_latent)
       if (allocated(f%wood_latent))    deallocate(f%wood_latent)
       if (allocated(f%leaf_temp))      deallocate(f%leaf_temp)
@@ -221,7 +225,7 @@ contains
       if (allocated(f%leaf_surface_evap)) deallocate(f%leaf_surface_evap)
       if (allocated(f%wood_surface_evap)) deallocate(f%wood_surface_evap)
       allocate(f%leaf_temp(n), f%wood_temp(n), f%transp_c(n), f%leaf_surface_evap(n), f%wood_surface_evap(n))
-      allocate(f%leaf_latent(n), f%wood_latent(n))
+      allocate(f%leaf_latent(n), f%wood_latent(n), f%leaf_rise(n), f%wood_rise(n))
    end subroutine ensure_surface_tend
 
    !---~---
@@ -269,6 +273,7 @@ contains
       bf%atm_heat_out  = g_atm_heat*frozen%cas%cp*(cas_enthalpy_to_temp(cas_enthalpy, cas_shv) - frozen%cas%env%theta_atm)
       bf%atm_vap_out   = g_atm_vapour*(cas_shv - frozen%cas%box%atm_specific_humidity)
       bf%rad_net       = surf_tend%coh_rnet + surf_tend%ground_rad
+      bf%ground_emit   = surf_tend%ground_emit
    end subroutine canopy_air_bflux
 
    !---~---

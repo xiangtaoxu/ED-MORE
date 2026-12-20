@@ -87,6 +87,10 @@ contains
             allocate(bf%tissue_leaf_latent(n), bf%tissue_wood_latent(n))
             bf%tissue_leaf_latent(1:n) = dt * ((1.0_wp - GAMMA)*sf2%leaf_latent(1:n) + GAMMA*sf3%leaf_latent(1:n))
             bf%tissue_wood_latent(1:n) = dt * ((1.0_wp - GAMMA)*sf2%wood_latent(1:n) + GAMMA*sf3%wood_latent(1:n))
+            !--- ...the tissues' mean rise above their start temperatures, which their emission rose with.
+            allocate(bf%tissue_leaf_rise(n), bf%tissue_wood_rise(n))
+            bf%tissue_leaf_rise(1:n) = dt * ((1.0_wp - GAMMA)*sf2%leaf_rise(1:n) + GAMMA*sf3%leaf_rise(1:n))
+            bf%tissue_wood_rise(1:n) = dt * ((1.0_wp - GAMMA)*sf2%wood_rise(1:n) + GAMMA*sf3%wood_rise(1:n))
             !--- ...and each cohort's transpiration, the transp_bw the leaf water was debited.
             allocate(bf%transp_coh(n))
             bf%transp_coh(1:n) = dt * transp_bw(1:n)

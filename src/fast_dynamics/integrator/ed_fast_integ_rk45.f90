@@ -110,6 +110,7 @@ contains
       ! energy and the diagnostics are set from.
       !---~---
       real(wp) :: tleaf_s(n,6), twood_s(n,6), transp_s(n,6), lleaf_s(n,6), lwood_s(n,6)
+      real(wp) :: rleaf_s(n,6), rwood_s(n,6)   ! [K] each tissue's rise above its start temperature
 
       call march_derivs(y, frozen, site, n, nsl, k1, sf_out=surf_tend)
       call explicit_stage_bflux(y, frozen, k1, surf_tend, s(1))
@@ -117,6 +118,8 @@ contains
       twood_s(1:n,1) = surf_tend%wood_temp(1:n)
       lleaf_s(1:n,1) = surf_tend%leaf_latent(1:n)
       lwood_s(1:n,1) = surf_tend%wood_latent(1:n)
+      rleaf_s(1:n,1) = surf_tend%leaf_rise(1:n)
+      rwood_s(1:n,1) = surf_tend%wood_rise(1:n)
       transp_s(1:n,1) = surf_tend%transp_c(1:n)
 
       call state_init(y, n, nsl, y_stage)
@@ -128,6 +131,8 @@ contains
       twood_s(1:n,2) = surf_tend%wood_temp(1:n)
       lleaf_s(1:n,2) = surf_tend%leaf_latent(1:n)
       lwood_s(1:n,2) = surf_tend%wood_latent(1:n)
+      rleaf_s(1:n,2) = surf_tend%leaf_rise(1:n)
+      rwood_s(1:n,2) = surf_tend%wood_rise(1:n)
       transp_s(1:n,2) = surf_tend%transp_c(1:n)
 
       call state_init(y, n, nsl, y_stage)
@@ -140,6 +145,8 @@ contains
       twood_s(1:n,3) = surf_tend%wood_temp(1:n)
       lleaf_s(1:n,3) = surf_tend%leaf_latent(1:n)
       lwood_s(1:n,3) = surf_tend%wood_latent(1:n)
+      rleaf_s(1:n,3) = surf_tend%leaf_rise(1:n)
+      rwood_s(1:n,3) = surf_tend%wood_rise(1:n)
       transp_s(1:n,3) = surf_tend%transp_c(1:n)
 
       call state_init(y, n, nsl, y_stage)
@@ -153,6 +160,8 @@ contains
       twood_s(1:n,4) = surf_tend%wood_temp(1:n)
       lleaf_s(1:n,4) = surf_tend%leaf_latent(1:n)
       lwood_s(1:n,4) = surf_tend%wood_latent(1:n)
+      rleaf_s(1:n,4) = surf_tend%leaf_rise(1:n)
+      rwood_s(1:n,4) = surf_tend%wood_rise(1:n)
       transp_s(1:n,4) = surf_tend%transp_c(1:n)
 
       call state_init(y, n, nsl, y_stage)
@@ -167,6 +176,8 @@ contains
       twood_s(1:n,5) = surf_tend%wood_temp(1:n)
       lleaf_s(1:n,5) = surf_tend%leaf_latent(1:n)
       lwood_s(1:n,5) = surf_tend%wood_latent(1:n)
+      rleaf_s(1:n,5) = surf_tend%leaf_rise(1:n)
+      rwood_s(1:n,5) = surf_tend%wood_rise(1:n)
       transp_s(1:n,5) = surf_tend%transp_c(1:n)
 
       call state_init(y, n, nsl, y_stage)
@@ -182,6 +193,8 @@ contains
       twood_s(1:n,6) = surf_tend%wood_temp(1:n)
       lleaf_s(1:n,6) = surf_tend%leaf_latent(1:n)
       lwood_s(1:n,6) = surf_tend%wood_latent(1:n)
+      rleaf_s(1:n,6) = surf_tend%leaf_rise(1:n)
+      rwood_s(1:n,6) = surf_tend%wood_rise(1:n)
       transp_s(1:n,6) = surf_tend%transp_c(1:n)
 
       !--- y_out = y + dt*(B1*k1 + B3*k3 + B4*k4 + B6*k6), the 5th-order solution.
@@ -214,6 +227,11 @@ contains
                                             + B4*lleaf_s(1:n,4) + B6*lleaf_s(1:n,6))
          bf%tissue_wood_latent(1:n) = dt * (B1*lwood_s(1:n,1) + B3*lwood_s(1:n,3)                    &
                                             + B4*lwood_s(1:n,4) + B6*lwood_s(1:n,6))
+         allocate(bf%tissue_leaf_rise(n), bf%tissue_wood_rise(n))
+         bf%tissue_leaf_rise(1:n) = dt * (B1*rleaf_s(1:n,1) + B3*rleaf_s(1:n,3)                      &
+                                          + B4*rleaf_s(1:n,4) + B6*rleaf_s(1:n,6))
+         bf%tissue_wood_rise(1:n) = dt * (B1*rwood_s(1:n,1) + B3*rwood_s(1:n,3)                      &
+                                          + B4*rwood_s(1:n,4) + B6*rwood_s(1:n,6))
          bf%transp_coh(1:n)      = dt * (B1*transp_s(1:n,1) + B3*transp_s(1:n,3)                     &
                                          + B4*transp_s(1:n,4) + B6*transp_s(1:n,6))
       end if
@@ -281,6 +299,8 @@ contains
                             + B6*s(6)%atm_vap_out) * dt
       acc%rad_net        = (B1*s(1)%rad_net        + B3*s(3)%rad_net        + B4*s(4)%rad_net                  &
                             + B6*s(6)%rad_net) * dt
+      acc%ground_emit    = (B1*s(1)%ground_emit    + B3*s(3)%ground_emit    + B4*s(4)%ground_emit              &
+                            + B6*s(6)%ground_emit) * dt
    end subroutine bflux_cash_karp
 
    !---~---

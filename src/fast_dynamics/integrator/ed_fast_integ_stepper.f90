@@ -28,6 +28,7 @@ module ed_fast_integ_stepper
                                          state_sub, zero_like, bflux_zero, bflux_add
    use ed_fast_integ_control,       only : build_error_control, state_wrms_grouped, step_control_factor
    use ed_fast_integ_frozen,        only : build_frozen, record_water_flows
+   use ed_fast_integ_radiation,     only : route_emission_change, owed_longwave
    use ed_fast_integ_water,    only : water_step
    use ed_fast_integ_esdirk2,         only : esdirk2_step
    use ed_fast_integ_rk45,          only : rk45_step, rk45_state_railed, RK45_P_ORDER, RK45_WORK_CAP
@@ -67,6 +68,7 @@ contains
       type(commit_amounts_t) :: moved
       type(error_control_t)  :: ec, ec_rk45
       real(wp)    :: dt0, dt_warm
+      real(wp)    :: owed_change   ! [W/m2] the longwave owed at the step's end less that at its start
       integer(ik) :: jcoh, n, nsl, nsteps, nrej
       logical     :: kept
 
@@ -163,7 +165,21 @@ contains
       call update_dynamic_state(dt_fast, cfg, site, static, frozen, acc, dt_warm, y_out, dynamic, out, moved)
       call close_ledgers(dt_fast, site, forcing, static, frozen, y, y_out, acc, moved, ec%debug_error, out%report)
       call atm_fluxes(out%report%exports, dt_fast, out%le_flux, out%h_flux)
-      out%rnet = acc%rad_net / dt_fast
+      !---~---
+      !   Where the rise of the emission within the step went (docs/science/
+      ! vegetation_energy_dynamics.md, "Where the emission's change goes"): the share that left the
+      ! canopy's top, and what the tissues and the ground are owed for the next step. The net
+      ! radiation at the canopy's top is what the balances booked and the change in what is owed,
+      ! longwave that has left its emitters and not yet reached its absorbers; the canopy's energy
+      ! gain counts it, so the reported budget closes on the reported radiation.
+      !---~---
+      owed_change = -owed_longwave(n, dynamic)
+      call route_emission_change(static, forcing, acc%tissue_leaf_rise(1:n) / dt_fast,                         &
+                                 acc%tissue_wood_rise(1:n) / dt_fast, acc%ground_emit / dt_fast, dynamic,      &
+                                 out%lw_escape)
+      owed_change = owed_change + owed_longwave(n, dynamic)
+      out%rnet = acc%rad_net / dt_fast + owed_change
+      out%report%exports%heat_gain_canopy = out%report%exports%heat_gain_canopy + owed_change * dt_fast
       end associate
    end subroutine fast_step
 

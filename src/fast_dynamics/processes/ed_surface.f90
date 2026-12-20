@@ -253,7 +253,7 @@ contains
    ! so le_soil is added whole; the soil top pays for it.
    !---~---
    pure subroutine ground_surface_exchange(env, h_ground, le_ground, g_top, ground_rad, stores, iterations, fallback,   &
-                                          sweeps_capped)
+                                          sweeps_capped, emit_rise)
       type(surface_env_t),    intent(in)  :: env          !        the ground surface's surroundings
       real(wp),               intent(out) :: h_ground     ! [W/m2] sensible heat to the canopy air
       real(wp),               intent(out) :: le_ground    ! [W/m2] latent heat to the canopy air
@@ -263,6 +263,12 @@ contains
       integer(ik),            intent(out) :: iterations   !        the stack's Newton iterations
       integer(ik),            intent(out) :: fallback     !        1 if the stack fell back to Gauss-Seidel sweeps
       integer(ik), optional,  intent(out) :: sweeps_capped   !     1 if those sweeps reached their cap
+      !---~---
+      !   [W/m2] How far the layers' emission over the step is above that at their start temperatures,
+      ! which their radiation is formed at: what ground_rad holds less than the radiation there. The
+      ! bare soil's is formed at the top soil node's start temperature and does not move.
+      !---~---
+      real(wp), optional,     intent(out) :: emit_rise
       type(surface_node_t) :: node(STACK_NODES_MAX)
       type(node_flux_t)    :: flux(STACK_NODES_MAX)
       real(wp)    :: resistance(STACK_NODES_MAX), contact(STACK_NODES_MAX), cover, h_bare, le_soil
@@ -357,6 +363,12 @@ contains
          stores%vapour_out(store(i)) = flux(i)%w_flux
       end do
       if (n > 0_ik) g_top = g_top + flux(n)%g_below
+      if (present(emit_rise)) then
+         emit_rise = 0.0_wp
+         do i = 1_ik, n
+            emit_rise = emit_rise + (node(i)%area * node(i)%rad - flux(i)%rad)
+         end do
+      end if
       !--- The bare soil, over its exposed share, at the top soil node: its net radiation less its sensible heat goes into the soil.
       h_ground   = h_ground   + share_soil * h_bare
       ground_rad = ground_rad + share_soil * env%rnet_soil

@@ -324,11 +324,11 @@ contains
       call fit(frozen%tissue%g_st_leaf, n)
       call fit(frozen%tissue%abs_sw, n)
       call fit(frozen%tissue%abs_lw, n)
-      call fit(frozen%tissue%lai, n)
       call fit(frozen%tissue%h_coeff_w, n)
       call fit(frozen%tissue%abs_sw_wood, n)
       call fit(frozen%tissue%abs_lw_wood, n)
-      call fit(frozen%tissue%wai, n)
+      call fit(frozen%tissue%lw_slope_leaf, n)
+      call fit(frozen%tissue%lw_slope_wood, n)
       call fit(frozen%tissue%wood_dry_hcap, n)
       call fit(frozen%tissue%wood_wmass, n)
       call fit(frozen%tissue%leaf_dry_hcap, n)
@@ -351,8 +351,6 @@ contains
       call fit(frozen%tissue%q_wood_net, n)
       call fit(frozen%tissue%leaf_water_enth, n)
       call fit(frozen%tissue%wood_water_enth, n)
-      call fit(frozen%tissue%leaf_emiss, n)
-      call fit(frozen%tissue%wood_emiss, n)
       call fit(frozen%tissue%transp_net, n)
       call fit(frozen%veg_surface%f_wet_c, n)
       call fit(frozen%veg_surface%g_surf_leaf, n)
@@ -396,11 +394,11 @@ contains
       call move_alloc(from%tissue%g_st_leaf, to%tissue%g_st_leaf)
       call move_alloc(from%tissue%abs_sw, to%tissue%abs_sw)
       call move_alloc(from%tissue%abs_lw, to%tissue%abs_lw)
-      call move_alloc(from%tissue%lai, to%tissue%lai)
       call move_alloc(from%tissue%h_coeff_w, to%tissue%h_coeff_w)
       call move_alloc(from%tissue%abs_sw_wood, to%tissue%abs_sw_wood)
       call move_alloc(from%tissue%abs_lw_wood, to%tissue%abs_lw_wood)
-      call move_alloc(from%tissue%wai, to%tissue%wai)
+      call move_alloc(from%tissue%lw_slope_leaf, to%tissue%lw_slope_leaf)
+      call move_alloc(from%tissue%lw_slope_wood, to%tissue%lw_slope_wood)
       call move_alloc(from%tissue%wood_dry_hcap, to%tissue%wood_dry_hcap)
       call move_alloc(from%tissue%wood_wmass, to%tissue%wood_wmass)
       call move_alloc(from%tissue%leaf_dry_hcap, to%tissue%leaf_dry_hcap)
@@ -423,8 +421,6 @@ contains
       call move_alloc(from%tissue%q_wood_net, to%tissue%q_wood_net)
       call move_alloc(from%tissue%leaf_water_enth, to%tissue%leaf_water_enth)
       call move_alloc(from%tissue%wood_water_enth, to%tissue%wood_water_enth)
-      call move_alloc(from%tissue%leaf_emiss, to%tissue%leaf_emiss)
-      call move_alloc(from%tissue%wood_emiss, to%tissue%wood_emiss)
       call move_alloc(from%tissue%transp_net, to%tissue%transp_net)
       call move_alloc(from%veg_surface%f_wet_c, to%veg_surface%f_wet_c)
       call move_alloc(from%veg_surface%g_surf_leaf, to%veg_surface%g_surf_leaf)
@@ -819,9 +815,11 @@ contains
       integer(ik) :: i
       n_negative = 0_ik
       do i = 1_ik, static%n
-         tissue%lai(i)    = static%lai(i)
          tissue%abs_sw(i) = forcing%abs_sw(i)
          tissue%abs_lw(i) = forcing%abs_lw(i)
+         !--- The slope of each tissue's net longwave in its own temperature, the two-stream's.
+         tissue%lw_slope_leaf(i) = forcing%lw_slope_leaf(i)
+         tissue%lw_slope_wood(i) = forcing%lw_slope_wood(i)
          !---~---
          !   Wood heat capacity over the step: the dry heat of all the wood plus the water network's
          ! whole wood store (docs/science/vegetation_energy_dynamics.md eq. (8)). The surface water
@@ -840,7 +838,6 @@ contains
          ! index is the projected area of the stems and branches, so a cylinder's exchange area, its
          ! full circumference, is pi times it (as ED2's rk4_derivs takes it).
          !---~---
-         tissue%wai(i)         = static%wai(i)
          tissue%h_coeff_w(i)   = sensible_heat_coeff(pi * static%wai(i), aero%wood_gbh(i), rho, cp_cas)
          tissue%abs_sw_wood(i) = forcing%abs_sw_wood(i)
          tissue%abs_lw_wood(i) = forcing%abs_lw_wood(i)
@@ -891,8 +888,6 @@ contains
          tissue%leaf_freeze_room(i) = latent_heat_fusion * dynamic%leaf_surf_fliq(i) * w_leaf / dt_fast
          tissue%wood_melt_room(i)   = latent_heat_fusion * (1.0_wp - dynamic%wood_surf_fliq(i)) * w_wood / dt_fast
          tissue%wood_freeze_room(i) = latent_heat_fusion * dynamic%wood_surf_fliq(i) * w_wood / dt_fast
-         tissue%leaf_emiss(i) = static%leaf_emissivity(i)
-         tissue%wood_emiss(i) = static%wood_emissivity(i)
          plant%nplant(i)   = static%nplant(i)
          !---~---
          !   Surface-water evaporation conductances, from the boundary layers; none with the canopy

@@ -53,7 +53,7 @@ module ed_test_fast_fixture
    public :: fast_column_t
    public :: make_fast_column, gather_column, reset_column, step_column
    public :: set_diurnal_forcing, set_noon_forcing, set_coldsnap_forcing, set_air, set_ground_tiles
-   public :: frozen_record, all_ledgers_closed, kernel_record
+   public :: frozen_record, all_ledgers_closed, kernel_record, kernel_lai, thin_tissue_slope
    public :: N_COH, NSL, DT_FAST, STEPS_PER_HOUR, STEPS_PER_DAY, T0, THETA0, LAT, SIM_DATE, SHV_AIR
 
    !---~---
@@ -252,11 +252,19 @@ contains
    ! and a pack absorbs its shortwave under a sky that emits what the pack does, so the pack has
    ! no longwave loss at the step's start. Where no pack lies (less than a gram of water, whose
    ! temperature means nothing: a film's comes from the ground at the next stage), the sky emits
-   ! what the top soil layer does.
+   ! what the top soil layer does. The tissues' net longwave falls with their own temperature as a
+   ! thin tissue's does (thin_tissue_slope), at the PFT's emissivities; with no thermal response in
+   ! a forcing built by hand, the change of their emission leaves to the sky.
    !---~---
    subroutine set_ground_tiles(col)
       type(fast_column_t), intent(inout) :: col
       real(wp), parameter :: PACK_MIN = 1.0e-3_wp   ! [kg/m2]
+      integer(ik) :: n
+      n = col%static%n
+      col%forcing%lw_slope_leaf(1:n) = thin_tissue_slope(col%cfg%pft%leaf_emissivity(col%static%pft(1:n)),        &
+                                                         col%static%lai(1:n), col%dynamic%leaf_temp(1:n))
+      col%forcing%lw_slope_wood(1:n) = thin_tissue_slope(col%cfg%pft%wood_emissivity(col%static%pft(1:n)),        &
+                                                         col%static%wai(1:n), col%dynamic%wood_temp(1:n))
       col%forcing%rnet_soil      = col%forcing%abs_sw_ground + col%forcing%abs_lw_ground
       col%forcing%sw_surface     = col%forcing%abs_sw_ground
       if (col%dynamic%ground_surface%water(WATER_LAYER) >= PACK_MIN) then
@@ -307,6 +315,21 @@ contains
       end associate
    end function all_ledgers_closed
 
+   !--- [m2/m2] The kernel record's leaf area index, cohort i from the top: 2.0, 1.5, ...
+   elemental real(wp) function kernel_lai(i) result(lai)
+      integer(ik), intent(in) :: i
+      lai = 2.0_wp - 0.5_wp * real(i - 1_ik, wp)
+   end function kernel_lai
+
+   !---~---
+   !   The slope of a tissue's net longwave in its own temperature where nothing returns its
+   ! emission: that of an emission eps sigma T^4 per unit of its area index [W/m2/K].
+   !---~---
+   elemental real(wp) function thin_tissue_slope(emiss, area_index, temp) result(slope)
+      real(wp), intent(in) :: emiss, area_index, temp   ! [-], [m2/m2], [K]
+      slope = 4.0_wp * emiss * stefan_boltzmann * temp ** 3 * area_index
+   end function thin_tissue_slope
+
    !---~---
    !   The kernel and scheme tests' record: n cohorts over the site's soil, a representative
    ! daytime state, every coefficient set by hand. The tissues hold no heat (zero capacity) and
@@ -325,7 +348,7 @@ contains
       type(frozen_t),           intent(out) :: frozen
       real(wp), parameter :: BOX_DEPTH = 20.0_wp      ! [m] the canopy air's depth
       real(wp), parameter :: G_EXCHANGE = 0.3_wp * 0.02_wp   ! [m/s] u* times the heat transfer factor
-      real(wp) :: rho, molar_density, root(site%soil_profile%n_active)
+      real(wp) :: rho, molar_density, root(site%soil_profile%n_active), lai(n)
       integer(ik) :: i, k, nsl_s
       nsl_s = site%soil_profile%n_active
       rho = 1.2_wp
@@ -350,31 +373,33 @@ contains
       ! longwave; a series transpiration conductance of 4 mm/s per unit leaf area; no wood area.
       !---~---
       allocate(frozen%tissue%h_coeff_leaf(n), frozen%tissue%g_transp_leaf(n), frozen%tissue%abs_sw(n),          &
-               frozen%tissue%abs_lw(n), frozen%tissue%lai(n), frozen%tissue%h_coeff_w(n),                       &
-               frozen%tissue%abs_sw_wood(n), frozen%tissue%abs_lw_wood(n), frozen%tissue%wai(n),                &
+               frozen%tissue%abs_lw(n), frozen%tissue%lw_slope_leaf(n), frozen%tissue%h_coeff_w(n),             &
+               frozen%tissue%abs_sw_wood(n), frozen%tissue%abs_lw_wood(n), frozen%tissue%lw_slope_wood(n),      &
                frozen%tissue%leaf_hcap_per_dt(n), frozen%tissue%wood_hcap_per_dt(n), frozen%tissue%t_leaf0(n),  &
                frozen%tissue%t_wood0(n), frozen%tissue%qwflux_wl(n), frozen%tissue%q_wood_net(n),               &
-               frozen%tissue%leaf_emiss(n), frozen%tissue%wood_emiss(n), frozen%tissue%transp_net(n),           &
+               frozen%tissue%transp_net(n),                                                                     &
                frozen%tissue%buried(n), frozen%tissue%leaf_humidity(n))
       allocate(frozen%tissue%leaf_surf_u0(n), frozen%tissue%wood_surf_u0(n), frozen%tissue%leaf_melt_room(n),    &
                frozen%tissue%leaf_freeze_room(n), frozen%tissue%wood_melt_room(n), frozen%tissue%wood_freeze_room(n), &
                frozen%tissue%leaf_surf_fliq0(n), frozen%tissue%wood_surf_fliq0(n))
       frozen%tissue%leaf_humidity = 1.0_wp
       do i = 1_ik, n
-         frozen%tissue%lai(i)    = 2.0_wp - 0.5_wp * real(i - 1_ik, wp)
+         lai(i)                  = kernel_lai(i)
          frozen%tissue%abs_sw(i) = 250.0_wp - 50.0_wp * real(i - 1_ik, wp)
       end do
       frozen%tissue%abs_lw = -30.0_wp
-      frozen%tissue%h_coeff_leaf  = 2.0_wp * frozen%tissue%lai * 0.03_wp * rho * cp_air
-      frozen%tissue%g_transp_leaf = 0.004_wp * frozen%tissue%lai
+      frozen%tissue%h_coeff_leaf  = 2.0_wp * lai * 0.03_wp * rho * cp_air
+      frozen%tissue%g_transp_leaf = 0.004_wp * lai
       frozen%tissue%h_coeff_w   = 0.0_wp
       frozen%tissue%abs_sw_wood = 0.0_wp
       frozen%tissue%abs_lw_wood = 0.0_wp
-      frozen%tissue%wai         = 0.0_wp
       frozen%tissue%leaf_hcap_per_dt = 0.0_wp
       frozen%tissue%wood_hcap_per_dt = 0.0_wp
       frozen%tissue%t_leaf0 = 298.5_wp
       frozen%tissue%t_wood0 = 298.5_wp
+      !--- The leaves' longwave slope a thin leaf's of emissivity 0.95 (thin_tissue_slope); the wood has no area.
+      frozen%tissue%lw_slope_leaf = thin_tissue_slope(0.95_wp, lai, frozen%tissue%t_leaf0)
+      frozen%tissue%lw_slope_wood = 0.0_wp
       !--- Dry and warm: the surface water liquid, and no plateau.
       frozen%tissue%leaf_surf_fliq0  = 1.0_wp
       frozen%tissue%wood_surf_fliq0  = 1.0_wp
@@ -387,8 +412,6 @@ contains
       frozen%tissue%qwflux_wl  = 0.0_wp
       frozen%tissue%q_wood_net = 0.0_wp
       frozen%tissue%buried     = 0.0_wp
-      frozen%tissue%leaf_emiss = 0.95_wp
-      frozen%tissue%wood_emiss = 0.95_wp
       frozen%tissue%transp_net = frozen%plant%sapflow_frozen * frozen%plant%nplant
       frozen%tissue%transp_held = .true.
       !--- No surface water.

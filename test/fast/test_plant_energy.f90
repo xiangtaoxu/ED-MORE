@@ -428,15 +428,15 @@ contains
          env%g_transp_leaf = [0.006_wp, 0.004_wp]
          env%abs_sw        = [300.0_wp, 150.0_wp]
          env%abs_lw        = [-40.0_wp, -20.0_wp]
-         env%lai           = [3.0_wp, 1.5_wp]
          env%h_coeff_w     = [8.0_wp, 5.0_wp]
          env%abs_sw_wood   = [20.0_wp, 10.0_wp]
          env%abs_lw_wood   = [-5.0_wp, -3.0_wp]
-         env%wai           = [0.6_wp, 0.3_wp]
          env%leaf_hcap_per_dt = [5.0_wp, 3.0_wp]
          env%wood_hcap_per_dt = [60.0_wp, 40.0_wp]
          env%t_leaf0 = [301.0_wp, 299.0_wp]
          env%t_wood0 = [299.5_wp, 300.5_wp]
+         env%lw_slope_leaf = thin_tissue_slope(0.97_wp, [3.0_wp, 1.5_wp], env%t_leaf0)
+         env%lw_slope_wood = thin_tissue_slope(0.90_wp, [0.6_wp, 0.3_wp], env%t_wood0)
          env%qwflux_wl  = [2.0_wp, 1.0_wp]
          env%q_wood_net = [-1.5_wp, 0.5_wp]
          env%transp_held = mode == 1_ik
@@ -464,8 +464,8 @@ contains
       type(plant_energy_env_t), intent(in)  :: env
       type(canopy_water_out_t), intent(in)  :: veg_surface
       real(wp),                 intent(out) :: resid, scale
-      real(wp) :: tl(size(env%lai)), tw(size(env%lai)), tr(size(env%lai)), fl(size(env%lai)), fw(size(env%lai))
-      real(wp) :: h, qw, transp, fe, rnet, u_l0(size(env%lai)), u_w0(size(env%lai)), gain, loss, stored
+      real(wp) :: tl(size(env%abs_sw)), tw(size(env%abs_sw)), tr(size(env%abs_sw)), fl(size(env%abs_sw)), fw(size(env%abs_sw))
+      real(wp) :: h, qw, transp, fe, rnet, u_l0(size(env%abs_sw)), u_w0(size(env%abs_sw)), gain, loss, stored
       call run_canopy(env, veg_surface, tl, tw, tr, fl, fw, h, qw, transp, fe, rnet)
       u_l0 = internal_energy_liquid(env%t_leaf0)
       u_w0 = internal_energy_liquid(env%t_wood0)
@@ -870,11 +870,10 @@ contains
       type(canopy_water_out_t) :: veg_surface
       real(wp) :: tl(1), tw(1), tr(1), fl(1), fw(1), h, qw, transp, fe
       call canopy_inputs(1_ik, env, veg_surface)
-      env%lai = LEAF_LAI
-      env%leaf_emiss = LEAF_EMISS
       env%abs_sw = LEAF_SW
       env%h_coeff_leaf = LEAF_H
       env%t_leaf0 = t0
+      env%lw_slope_leaf = thin_tissue_slope(LEAF_EMISS, LEAF_LAI, t0)
       env%abs_lw = LEAF_LW_IN - LEAF_EMISS * stefan_boltzmann * LEAF_LAI * t0 ** 4
       call run_canopy(env, veg_surface, tl, tw, tr, fl, fw, h, qw, transp, fe, rnet)
       t_leaf = tl(1)
@@ -893,15 +892,15 @@ contains
       env%g_transp_leaf = 0.005_wp
       env%abs_sw = 250.0_wp
       env%abs_lw = -30.0_wp
-      env%lai = 2.5_wp
       env%h_coeff_w = 8.0_wp
       env%abs_sw_wood = 15.0_wp
       env%abs_lw_wood = -4.0_wp
-      env%wai = 0.5_wp
       env%leaf_hcap_per_dt = 4.0_wp
       env%wood_hcap_per_dt = 50.0_wp
       env%t_leaf0 = t_leaf0
       env%t_wood0 = t_wood0
+      env%lw_slope_leaf = thin_tissue_slope(0.97_wp, 2.5_wp, t_leaf0)
+      env%lw_slope_wood = thin_tissue_slope(0.90_wp, 0.5_wp, t_wood0)
       veg_surface%f_wet_c = 0.5_wp
       veg_surface%g_surf_leaf = 0.02_wp
       veg_surface%g_surf_wood = 0.004_wp
@@ -910,21 +909,20 @@ contains
 
    !---~---
    !   n cohorts with nothing on: every coefficient, flux, surface water and heat store zero, the tissues at
-   ! the canopy air's temperature with the shipped emissivities, transpiration free.
+   ! the canopy air's temperature with no longwave slope, transpiration free.
    !---~---
    subroutine canopy_inputs(n, env, veg_surface)
       integer(ik),              intent(in)  :: n
       type(plant_energy_env_t), intent(out) :: env
       type(canopy_water_out_t), intent(out) :: veg_surface
-      allocate(env%h_coeff_leaf(n), env%g_transp_leaf(n), env%abs_sw(n), env%abs_lw(n), env%lai(n),            &
-               env%h_coeff_w(n), env%abs_sw_wood(n), env%abs_lw_wood(n), env%wai(n), env%leaf_hcap_per_dt(n),  &
+      allocate(env%h_coeff_leaf(n), env%g_transp_leaf(n), env%abs_sw(n), env%abs_lw(n), env%lw_slope_leaf(n),  &
+               env%h_coeff_w(n), env%abs_sw_wood(n), env%abs_lw_wood(n), env%lw_slope_wood(n),                 &
+               env%leaf_hcap_per_dt(n),                                                                        &
                env%wood_hcap_per_dt(n), env%t_leaf0(n), env%t_wood0(n), env%qwflux_wl(n), env%q_wood_net(n),   &
-               env%transp_net(n), env%leaf_emiss(n), env%wood_emiss(n), env%buried(n), source=0.0_wp)
+               env%transp_net(n), env%buried(n), source=0.0_wp)
       allocate(env%leaf_humidity(n), source=1.0_wp)
       env%t_leaf0 = T_CAS
       env%t_wood0 = T_CAS
-      env%leaf_emiss = 0.97_wp
-      env%wood_emiss = 0.90_wp
       env%transp_held = .false.
       call alloc_canopy_water_out(veg_surface, n)
       !--- Surface water that can give and take far more than these tests' fluxes: the limit does not bind.
@@ -950,7 +948,7 @@ contains
       hs    = [1.0_wp, h_air, 0.5_wp * h_air, 0.0_wp]     ! the last, a leaf with no humidity at its sites: the dry case
       do k = 1_ik, 4_ik
          call canopy_inputs(1_ik, env, veg_surface)
-         env%lai              = 1.0_wp
+         env%lw_slope_leaf    = thin_tissue_slope(0.97_wp, 1.0_wp, T_CAS)
          env%g_transp_leaf    = 0.004_wp
          env%leaf_hcap_per_dt = 1.0e12_wp
          env%leaf_humidity    = hs(k)
@@ -1114,7 +1112,7 @@ contains
       type(canopy_water_out_t), intent(out) :: veg_surface
       real(wp),                 intent(in)  :: t_leaf, hk, hcap_per_dt
       call canopy_inputs(1_ik, env, veg_surface)
-      env%lai              = 1.0_wp
+      env%lw_slope_leaf    = thin_tissue_slope(0.97_wp, 1.0_wp, t_leaf)
       env%g_bl_leaf        = [0.010_wp]
       env%g_st_leaf        = [0.004_wp]
       env%g_transp_leaf    = 0.010_wp * 0.004_wp / 0.014_wp
@@ -1132,6 +1130,15 @@ contains
    end subroutine dew_leaf
 
    !---~---
+   !   The slope of a tissue's net longwave in its own temperature where nothing returns its emission:
+   ! that of an emission eps sigma T^4 per unit of its area index, 4 eps sigma T^3 times the index.
+   !---~---
+   elemental real(wp) function thin_tissue_slope(emiss, area_index, temp) result(slope)
+      real(wp), intent(in) :: emiss, area_index, temp   ! [-], [m2/m2], [K]
+      slope = 4.0_wp * emiss * stefan_boltzmann * temp ** 3 * area_index
+   end function thin_tissue_slope
+
+   !---~---
    !   canopy_tissue_energy under the test canopy air. A test that gives no surface-water state has
    ! its surface water liquid at the tissues' start-of-step temperatures, with no plateau, and one
    ! that gives no phase has it liquid.
@@ -1142,16 +1149,16 @@ contains
       real(wp),                 intent(out) :: tl(:), tw(:), tr(:), fl(:), fw(:), h, qw, transp, fe, rnet
       real(wp), optional,       intent(out) :: lat_leaf(:), lat_wood(:)
       type(plant_energy_env_t) :: e
-      real(wp) :: ll(size(env%lai)), lw(size(env%lai))
+      real(wp) :: ll(size(env%abs_sw)), lw(size(env%abs_sw)), rise_l(size(env%abs_sw)), rise_w(size(env%abs_sw))
       e = env
       if (.not. allocated(e%leaf_surf_u0)) then
          e%leaf_surf_u0 = internal_energy_liquid(e%t_leaf0)
          e%wood_surf_u0 = internal_energy_liquid(e%t_wood0)
-         allocate(e%leaf_melt_room(size(e%lai)), e%leaf_freeze_room(size(e%lai)), e%wood_melt_room(size(e%lai)), &
-                  e%wood_freeze_room(size(e%lai)), source=0.0_wp)
+         allocate(e%leaf_melt_room(size(e%abs_sw)), e%leaf_freeze_room(size(e%abs_sw)), e%wood_melt_room(size(e%abs_sw)), &
+                  e%wood_freeze_room(size(e%abs_sw)), source=0.0_wp)
       end if
       if (.not. allocated(e%leaf_surf_fliq0)) then
-         allocate(e%leaf_surf_fliq0(size(e%lai)), e%wood_surf_fliq0(size(e%lai)), source=1.0_wp)
+         allocate(e%leaf_surf_fliq0(size(e%abs_sw)), e%wood_surf_fliq0(size(e%abs_sw)), source=1.0_wp)
       end if
       tl = 0.0_wp
       tw = 0.0_wp
@@ -1160,8 +1167,8 @@ contains
       fw = 0.0_wp
       call canopy_tissue_energy(e, veg_surface, T_CAS, Q_CAS, sat_specific_humidity(T_CAS, P_AIR),                      &
                                 sat_specific_humidity_temp_deriv(T_CAS, P_AIR), sat_specific_humidity(T_CAS, P_AIR, 0.0_wp), &
-                                sat_specific_humidity_temp_deriv(T_CAS, P_AIR, 0.0_wp), RHO_AIR, size(e%lai, kind=ik), &
-                                tl, tw, ll, lw, tr, fl, fw, h, qw, transp, fe, rnet)
+                                sat_specific_humidity_temp_deriv(T_CAS, P_AIR, 0.0_wp), RHO_AIR, size(e%abs_sw, kind=ik), &
+                                tl, tw, ll, lw, tr, fl, fw, h, qw, transp, fe, rnet, rise_l, rise_w)
       if (present(lat_leaf)) lat_leaf = ll
       if (present(lat_wood)) lat_wood = lw
    end subroutine run_canopy

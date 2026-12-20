@@ -314,7 +314,6 @@ contains
    subroutine test_the_column()
       type(frozen_t)      :: fz
       type(march_state_t) :: ys
-      real(wp) :: eps_leaf0(col%cfg%pft%n), eps_wood0(col%cfg%pft%n)
       print '(a)', 'test_the_column:'
       !---~---
       !   The hydraulics take the sapwood area in m2; the cohort keeps it in cm2. Passed through
@@ -330,24 +329,18 @@ contains
       call check('the PFT''s aboveground fraction reaches the view', col%static%aboveground_frac(1),             &
                  col%cfg%pft%allom(1)%aboveground_frac, 1.0e-14_wp)
       !---~---
-      !   The energy balance's emission slope 4 eps sigma T^3 takes each cohort's PFT leaf and wood
-      ! emissivity, the ones the radiation solver emits with. Distinct values catch a swap.
+      !   The energy balance takes each tissue's longwave slope from the forcing, where the
+      ! radiation leaves the two-stream's. Distinct values catch a swap.
       !---~---
-      eps_leaf0 = col%cfg%pft%leaf_emissivity
-      eps_wood0 = col%cfg%pft%wood_emissivity
-      col%cfg%pft%leaf_emissivity = 0.93_wp
-      col%cfg%pft%wood_emissivity = 0.87_wp
-      call gather_column(col)
       call reset_column(col)
       call set_noon_forcing(col)
+      col%forcing%lw_slope_leaf(1) = 7.25_wp
+      col%forcing%lw_slope_wood(1) = 1.75_wp
       call frozen_record(col, fz, ys)
-      call check('build_frozen: the energy balance takes the PFT''s leaf emissivity', fz%tissue%leaf_emiss(1),   &
-                 0.93_wp, 0.0_wp)
-      call check('build_frozen: the energy balance takes the PFT''s wood emissivity', fz%tissue%wood_emiss(1),   &
-                 0.87_wp, 0.0_wp)
-      col%cfg%pft%leaf_emissivity = eps_leaf0
-      col%cfg%pft%wood_emissivity = eps_wood0
-      call gather_column(col)
+      call check('build_frozen: the energy balance takes the leaf''s longwave slope', fz%tissue%lw_slope_leaf(1), &
+                 7.25_wp, 0.0_wp)
+      call check('build_frozen: the energy balance takes the wood''s longwave slope', fz%tissue%lw_slope_wood(1), &
+                 1.75_wp, 0.0_wp)
       !---~---
       !   A leaf with stomata takes Kelvin's humidity at the potential of its water, as a moss does: it is
       ! below 1 at a potential below zero, and is the helper's value at the leaf's temperature.
