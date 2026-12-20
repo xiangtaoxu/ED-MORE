@@ -68,6 +68,7 @@ program test_fast_integ_step
    use ed_fast_integ_types,     only : frozen_t, ensure_output_capacity, WORK_RK45_RESCUE, &
                                        WORK_INTEG_STEPS, WORK_MARCH_NONFINITE, WORK_MARCH_TRIAL_CAP
    use ed_fast_integ_march,     only : march_state_t, surface_state_t, surface_tend_t
+   use ed_fast_integ_radiation, only : route_emission_change, release_owed_longwave, owed_longwave
    use ed_test_fast_fixture,    only : fast_column_t, make_fast_column, gather_column, reset_column, step_column,  &
                                        set_diurnal_forcing, set_noon_forcing, set_coldsnap_forcing, set_air,        &
                                        set_ground_tiles, frozen_record, all_ledgers_closed, NSL, DT_FAST,           &
@@ -147,6 +148,7 @@ program test_fast_integ_step
    call test_rk45_dense_cold()
    call test_rk45_dry_seam()
    call test_rnet_counts_wood()
+   call test_emission_routing()
    call test_cas_capacity_budget()
    call test_canopy_air_properties()
 
@@ -1532,6 +1534,89 @@ contains
       col%forcing%abs_sw_wood = 0.0_wp
       call use_scheme(INTEG_ESDIRK2)
    end subroutine test_rnet_counts_wood
+
+   !---~---
+   !   10. WHERE THE EMISSION'S CHANGE GOES (docs/science/vegetation_energy_dynamics.md, "Where the
+   ! emission's change goes"). The column under a live sky, the step running the two-stream: a
+   ! morning sun over a column that starts at one temperature, so its leaves warm within every
+   ! step. Each step, with either scheme:
+   !   - every ledger closes;
+   !   - the reported net radiation is the sky's in less out at the canopy's top, the upwelling
+   !     longwave the two-stream's and the share of the emission's rise that left the top;
+   !   - warming leaves send longwave to the sky, and the others are owed some.
+   ! With no rise of temperature nothing leaves and nothing is owed, exactly: the upwelling
+   ! longwave is the two-stream's. At a slow step's end what is owed leaves to the sky, and the
+   ! reported radiation still is the sky's in less out.
+   !---~---
+   subroutine test_emission_routing()
+      real(wp), parameter :: CLOSE_TOL = 1.0e-9_wp   ! [W/m2]
+      real(wp)    :: top_net, worst, owed, escape, rnet0, escape0, least_escape, most_owed
+      real(wp)    :: no_rise(col%static%n)
+      integer(ik) :: is, istep, n
+      logical     :: closed
+      print '(a)', 'test_emission_routing:'
+      n = col%static%n
+      do is = 1_ik, size(SCHEMES, kind=ik)
+         call use_scheme(SCHEMES(is))
+         call reset_column(col)
+         call set_noon_forcing(col)
+         col%forcing%sky_live    = .true.
+         col%forcing%cosz        = 0.7_wp
+         col%forcing%par_beam    = 180.0_wp
+         col%forcing%par_diffuse = 60.0_wp
+         col%forcing%nir_beam    = 200.0_wp
+         col%forcing%nir_diffuse = 50.0_wp
+         col%forcing%lw_down     = 340.0_wp
+         worst        = 0.0_wp
+         closed       = .true.
+         least_escape = huge(1.0_wp)
+         most_owed    = 0.0_wp
+         do istep = 1_ik, 6_ik
+            call step_column(col, DT_FAST)
+            closed  = closed .and. all_ledgers_closed(col%out%report)
+            top_net = top_of_canopy_net(col)
+            worst   = max(worst, abs(col%out%rnet - top_net))
+            least_escape = min(least_escape, col%out%lw_escape)
+            most_owed    = max(most_owed, owed_longwave(n, col%dynamic))
+         end do
+         print '(3a,es10.3,a,2f9.4,a)', '   ', scheme_name(SCHEMES(is)), ': net radiation off the sky''s by ', worst, &
+               ' W/m2; least to the sky, most owed ', least_escape, most_owed, ' W/m2'
+         call check_true(trim(scheme_name(SCHEMES(is)))//': every ledger closes under a live sky', closed)
+         call check_true(trim(scheme_name(SCHEMES(is)))//': the net radiation is the sky''s in less out at the top', &
+                         worst < CLOSE_TOL, worst)
+         call check_true(trim(scheme_name(SCHEMES(is)))//': warming leaves send longwave to the sky and the others', &
+                         least_escape > 0.0_wp .and. most_owed > 0.0_wp, least_escape)
+         !--- No rise: nothing leaves, nothing is owed.
+         no_rise = 0.0_wp
+         call route_emission_change(col%static, col%forcing, no_rise, no_rise, 0.0_wp, col%dynamic, escape)
+         call check_true(trim(scheme_name(SCHEMES(is)))//': no rise of temperature, the upwelling longwave is '// &
+                         'the two-stream''s exactly', escape == 0.0_wp .and. owed_longwave(n, col%dynamic) == 0.0_wp, &
+                         escape)
+         !--- The slow step's end: one more step, then what is owed leaves.
+         call step_column(col, DT_FAST)
+         owed    = owed_longwave(n, col%dynamic)
+         rnet0   = col%out%rnet
+         escape0 = col%out%lw_escape
+         call release_owed_longwave(DT_FAST, n, col%dynamic, col%out)
+         call check_true(trim(scheme_name(SCHEMES(is)))//': released, nothing is owed',                             &
+                         owed_longwave(n, col%dynamic) == 0.0_wp .and. owed > 0.0_wp, owed)
+         call check(trim(scheme_name(SCHEMES(is)))//': what was owed left to the sky', col%out%lw_escape,         &
+                    escape0 + owed, 1.0e-12_wp)
+         call check(trim(scheme_name(SCHEMES(is)))//': and the net radiation gave it up', col%out%rnet,           &
+                    rnet0 - owed, 1.0e-12_wp)
+         call check(trim(scheme_name(SCHEMES(is)))//': it still is the sky''s in less out', col%out%rnet,         &
+                    top_of_canopy_net(col), CLOSE_TOL)
+      end do
+      col%forcing%sky_live = .false.
+      call use_scheme(INTEG_ESDIRK2)
+   end subroutine test_emission_routing
+
+   !--- [W/m2] The sky's radiation in less out at the canopy's top, as the output reports them.
+   real(wp) function top_of_canopy_net(c) result(net)
+      type(fast_column_t), intent(in) :: c
+      net = c%forcing%sw_in_vis - c%forcing%sw_up_vis + c%forcing%sw_in_nir - c%forcing%sw_up_nir                &
+            + c%forcing%lw_down - (c%forcing%lw_up + c%out%lw_escape)
+   end function top_of_canopy_net
 
    !---~---
    !   The canopy air's content adds up across steps (docs/science/canopy_air_space_biophysics.md

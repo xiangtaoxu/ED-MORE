@@ -33,6 +33,10 @@
 !  14. CROWN SNOW           : no snow cover is no snow, bit for bit; crowns all snow are crowns of
 !                             the snow's optics, leaves and wood alike, in the shortwave only; half
 !                             covered, they reflect between the two.
+!  15. THERMAL RESPONSE      : each tissue's longwave slope is the kernel's net longwave differenced
+!                             in its own temperature; a rise of the emission is shared among the
+!                             other tissues, the ground and the sky as the kernel shares it, and
+!                             the shares add up to the rise; no rise, nothing sent.
 ! The leaf-angle distribution and its moments are test_optics_lib's.
 !---~---
 program test_canopy_radiation
@@ -44,6 +48,7 @@ program test_canopy_radiation
    use ed_optics_lib,       only : gfun_direct
    use ed_pft_derive,       only : derive_rad_optics, moments_to_beta_params
    use ed_canopy_radiation, only : canopy_radiation, ground_optics, layer_beam_sources
+   use ed_canopy_radiation, only : thermal_response_t, route_thermal_emission
    use ed_numerics,         only : exp_minus_one
    implicit none
 
@@ -63,6 +68,7 @@ program test_canopy_radiation
    call test_beam_split()
    call test_thin_layers()
    call test_crown_snow()
+   call test_thermal_response()
 
    call test_report('test_canopy_radiation')
 
@@ -779,5 +785,132 @@ contains
       call check_true('crown snow: the longwave is untouched', all(full%abs_leaf(RAD_LW,:) == none%abs_leaf(RAD_LW,:)) &
                       .and. all(full%abs_wood(RAD_LW,:) == none%abs_wood(RAD_LW,:)))
    end subroutine test_crown_snow
+
+   !---~---
+   !   THE THERMAL BAND'S RESPONSE (docs/science/canopy_radiation_transfer.md §4, "The thermal
+   ! band's response"). Four cohorts with leaves and wood at their own temperatures, the middle
+   ! two tied in one layer, over a ground that reflects 5 % of the longwave.
+   !   (a) Each tissue's slope is how its net longwave falls as it alone warms: the kernel's own,
+   !       differenced about the state.
+   !   (b) Warm every tissue and the ground at once, each by its own amount: what the routing
+   !       sends each tissue, the ground and the sky is the kernel's change, each tissue's own
+   !       slope times its rise apart.
+   !   (c) The parts add up to the rise of the emission.
+   !   (d) Nothing warms: nothing is sent, exactly.
+   !   (e) A thin leaf alone loses its emission's rise from both faces, with nothing returned.
+   !---~---
+   subroutine test_thermal_response()
+      type(rad_pft_optics_t)   :: opt
+      type(rad_env_t)          :: f, fp, fm
+      type(rad_out_t)          :: base, up, dn
+      type(thermal_response_t) :: resp, unused
+      integer(ik), parameter :: NC = 4_ik
+      real(wp),    parameter :: STEP = 1.0e-3_wp          ! [K] half the difference's width
+      real(wp),    parameter :: EMIT_GROUND = 3.0_wp      ! [W/m2] rise of the ground's emission, per K of the others'
+      integer(ik) :: pft(NC), i
+      real(wp)    :: hgt(NC), lai(NC), wai(NC), tl(NC), tw(NC), tlp(NC), twp(NC)
+      real(wp)    :: rise_l(NC), rise_w(NC), gain_l(NC), gain_w(NC), gain_g, escape, slope_fd, worst, scale
+      real(wp)    :: emitted, received, top_p, top_m
+      print '(a)', '[15] the thermal band''s response: own slopes and where a rise of emission goes'
+      call build_optics(45.0_wp, opt)
+      call build_forcing(0.5_wp, 275.0_wp, 296.0_wp, f)
+      pft = [1_ik, 2_ik, 1_ik, 2_ik]
+      hgt = [2.0_wp, 9.0_wp, 9.0_wp, 25.0_wp]
+      lai = [0.4_wp, 1.5_wp, 0.8_wp, 2.2_wp]
+      wai = [0.05_wp, 0.4_wp, 0.2_wp, 0.5_wp]
+      tl  = [297.0_wp, 299.5_wp, 301.0_wp, 304.0_wp]
+      tw  = [296.0_wp, 298.0_wp, 300.5_wp, 299.0_wp]
+      call canopy_radiation(opt, f, NC, pft, hgt, lai, wai, tl, tw, base, response=resp)
+      scale = 4.0_wp * stefan_boltzmann * 300.0_wp ** 3
+
+      !--- (a) Each tissue's own slope.
+      worst = 0.0_wp
+      do i = 1_ik, NC
+         tlp = tl
+         tlp(i) = tl(i) + STEP
+         call canopy_radiation(opt, f, NC, pft, hgt, lai, wai, tlp, tw, up)
+         tlp(i) = tl(i) - STEP
+         call canopy_radiation(opt, f, NC, pft, hgt, lai, wai, tlp, tw, dn)
+         slope_fd = -(up%abs_leaf(RAD_LW,i) - dn%abs_leaf(RAD_LW,i)) / (2.0_wp * STEP)
+         worst = max(worst, abs(resp%slope_leaf(i) - slope_fd))
+         twp = tw
+         twp(i) = tw(i) + STEP
+         call canopy_radiation(opt, f, NC, pft, hgt, lai, wai, tl, twp, up)
+         twp(i) = tw(i) - STEP
+         call canopy_radiation(opt, f, NC, pft, hgt, lai, wai, tl, twp, dn)
+         slope_fd = -(up%abs_wood(RAD_LW,i) - dn%abs_wood(RAD_LW,i)) / (2.0_wp * STEP)
+         worst = max(worst, abs(resp%slope_wood(i) - slope_fd))
+      end do
+      call check_true('each tissue''s slope is the kernel''s net longwave differenced in its own temperature', &
+                      worst < 1.0e-7_wp * scale, worst)
+      call check_true('every tissue with area loses longwave as it warms',                                   &
+                      minval(resp%slope_leaf(1:NC)) > 0.0_wp .and. minval(resp%slope_wood(1:NC)) > 0.0_wp,   &
+                      minval(resp%slope_leaf(1:NC)))
+
+      !--- (b) All warm at once, each by its own amount per unit of the difference's step.
+      rise_l = [1.0_wp, -0.5_wp, 2.0_wp, 0.7_wp]
+      rise_w = [0.3_wp, 1.2_wp, -0.8_wp, 0.1_wp]
+      call route_thermal_emission(resp, NC, rise_l, rise_w, EMIT_GROUND, gain_l, gain_w, gain_g, escape)
+      fp = f
+      fm = f
+      fp%grnd_emiss(RAD_LW) = f%grnd_emiss(RAD_LW) + STEP * EMIT_GROUND
+      fm%grnd_emiss(RAD_LW) = f%grnd_emiss(RAD_LW) - STEP * EMIT_GROUND
+      call canopy_radiation(opt, fp, NC, pft, hgt, lai, wai, tl + STEP * rise_l, tw + STEP * rise_w, up)
+      call canopy_radiation(opt, fm, NC, pft, hgt, lai, wai, tl - STEP * rise_l, tw - STEP * rise_w, dn)
+      worst = 0.0_wp
+      do i = 1_ik, NC
+         worst = max(worst, abs((up%abs_leaf(RAD_LW,i) - dn%abs_leaf(RAD_LW,i)) / (2.0_wp * STEP)            &
+                                - (gain_l(i) - resp%slope_leaf(i) * rise_l(i))))
+         worst = max(worst, abs((up%abs_wood(RAD_LW,i) - dn%abs_wood(RAD_LW,i)) / (2.0_wp * STEP)            &
+                                - (gain_w(i) - resp%slope_wood(i) * rise_w(i))))
+      end do
+      call check_true('the routing sends each tissue what the kernel does, its own slope''s part apart',      &
+                      worst < 1.0e-7_wp * scale, worst)
+      call check('the ground absorbs what the kernel sends it, its own emission''s rise apart', gain_g - EMIT_GROUND, &
+                 ((up%dn_ground(RAD_LW) - up%up_ground(RAD_LW)) - (dn%dn_ground(RAD_LW) - dn%up_ground(RAD_LW))) &
+                 / (2.0_wp * STEP), 1.0e-7_wp * scale)
+      top_p = up%albedo(RAD_LW) * f%incid_diff(RAD_LW)
+      top_m = dn%albedo(RAD_LW) * f%incid_diff(RAD_LW)
+      call check('what leaves the canopy''s top is the kernel''s upwelling longwave''s change', escape,       &
+                 (top_p - top_m) / (2.0_wp * STEP), 1.0e-7_wp * scale)
+
+      !--- (c) The shares add up to the rise of the emission.
+      emitted  = sum(resp%slope_leaf(1:NC) * rise_l) + sum(resp%slope_wood(1:NC) * rise_w) + EMIT_GROUND
+      received = sum(gain_l) + sum(gain_w) + gain_g + escape
+      call check('tissues, ground and sky share exactly the rise of the emission', received, emitted,        &
+                 1.0e-12_wp * scale)
+      !--- One tissue alone: every other part is a gain, and none exceeds what it emitted.
+      rise_l = [0.0_wp, 0.0_wp, 1.0_wp, 0.0_wp]
+      rise_w = 0.0_wp
+      call route_thermal_emission(resp, NC, rise_l, rise_w, 0.0_wp, gain_l, gain_w, gain_g, escape)
+      call check_true('a warmer leaf warms every other tissue, the ground and the sky',                      &
+                      min(minval(gain_l), minval(gain_w), gain_g, escape) >= 0.0_wp .and.                    &
+                      gain_l(3) == 0.0_wp .and. gain_l(2) > 0.0_wp .and. gain_w(3) > 0.0_wp                  &
+                      .and. escape > 0.0_wp .and. gain_g > 0.0_wp, escape)
+      call check('and they share its slope', sum(gain_l) + sum(gain_w) + gain_g + escape, resp%slope_leaf(3), &
+                 1.0e-12_wp * scale)
+
+      !--- (d) Nothing warms.
+      rise_l = 0.0_wp
+      call route_thermal_emission(resp, NC, rise_l, rise_w, 0.0_wp, gain_l, gain_w, gain_g, escape)
+      call check_true('no rise of temperature: nothing sent to tissues, ground or sky, exactly',             &
+                      all(gain_l == 0.0_wp) .and. all(gain_w == 0.0_wp) .and. gain_g == 0.0_wp               &
+                      .and. escape == 0.0_wp, escape)
+
+      !--- (e) A thin leaf alone, PFT 1 (clumping 0.80, emissivity 0.97): both faces, nothing returned.
+      call canopy_radiation(opt, f, 1_ik, pft(1:1), hgt(1:1), [1.0e-6_wp], [0.0_wp], tl(1:1), tw(1:1), base, &
+                            response=resp)
+      call check('a thin leaf''s slope is 8 eps sigma T^3 times its clumped area',                           &
+                 resp%slope_leaf(1), 8.0_wp * 0.97_wp * stefan_boltzmann * tl(1) ** 3 * 0.80_wp * 1.0e-6_wp, &
+                 1.0e-5_wp * scale * 1.0e-6_wp)
+
+      !--- No cohorts: nothing is in the way of the ground's emission's rise.
+      call canopy_radiation(opt, f, 0_ik, pft(1:0), hgt(1:0), lai(1:0), wai(1:0), tl(1:0), tw(1:0), base,    &
+                            response=unused)
+      call route_thermal_emission(unused, 0_ik, rise_l(1:0), rise_w(1:0), 2.0_wp, gain_l(1:0), gain_w(1:0),  &
+                                  gain_g, escape)
+      call check('no cohorts: the ground''s emission''s rise leaves to the sky', escape, 2.0_wp, 0.0_wp)
+      call check('and the ground takes none of it back', gain_g, 0.0_wp, 0.0_wp)
+   end subroutine test_thermal_response
 
 end program test_canopy_radiation

@@ -722,7 +722,11 @@ program test_fast_driver
    ! counts the pair's states twice, each against the same atol, so under a stiff ground coupling
    ! the two sub-step differently, by ~1e-3 K -- the integrator's error, not the physics'. The water
    ! network's own sub-step control (water_atol) counts them twice the same way, and is held off too:
-   ! left on, the pair's wood water, and so its temperature, can differ by ~1e-5 K. Then the
+   ! left on, the pair's wood water, and so its temperature, can differ by ~1e-5 K. What is left
+   ! is the pair's longwave on each other: one cohort answers its own emission's change within the
+   ! step, a pair's halves meet each other's a step later (docs/science/vegetation_energy_dynamics.md,
+   ! "Where the emission's change goes"), which moves their temperatures by under 1e-6 K and their
+   ! GPP by under 1e-5 of itself. Then the
    ! same tree without leaves: its leaf temperature is its wood's (a bud sits on its twig), and the
    ! budgets close.
    !---~---
@@ -771,7 +775,7 @@ program test_fast_driver
             ' K, per-plant GPP ', abs(gpp(2) - gpp(1)) / gpp(1), ' relative; wood ', t_wood(1), ' K, canopy air ', &
             t_cas(1), ' K)'
       call check(d_split < 1.0e-6_wp, 'split: one cohort and two at half density reach the same temperatures')
-      call check(abs(gpp(2) - gpp(1)) <= 1.0e-6_wp * gpp(1), 'split: the same GPP per plant')
+      call check(abs(gpp(2) - gpp(1)) <= 1.0e-5_wp * gpp(1), 'split: the same GPP per plant')
       call check(all(nfail(1:3) == 0_ik), 'split and leafless: the whole-column budgets close')
       call check(poly%cohort%leaf_area(1) == 0.0_wp, 'leafless: the cohort has no leaf area')
       call check(t_leaf(3) == t_wood(3), 'leafless: the leaf takes its wood''s temperature')
