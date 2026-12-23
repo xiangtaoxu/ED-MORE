@@ -122,3 +122,8 @@ def test_grid_columns_number_like_census_cells():
 
 def test_fitted_extinction_scales_the_total_to_the_ground_value():
     assert lp.fitted_extinction(total_at_k=6.0, k=0.5, ground_pai=4.8) == pytest.approx(0.625)
+
+
+def test_the_default_estimator_counts_each_pulse_once():
+    assert lp.DEFAULT_ESTIMATOR == "pulse"
+    assert lp.DEFAULT_ESTIMATOR in lp.ESTIMATORS

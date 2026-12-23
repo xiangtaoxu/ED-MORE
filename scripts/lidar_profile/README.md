@@ -7,7 +7,7 @@ heights at which a run holds its leaf and wood area.
 | Tool | What it does |
 |---|---|
 | [`fetch_neon_lidar.py`](fetch_neon_lidar.py) | downloads NEON's point cloud for a site and keeps only the rectangles asked for |
-| [`lidar_profile.py`](lidar_profile.py) | the profile of plant area density over those rectangles, by four ways of counting returns |
+| [`lidar_profile.py`](lidar_profile.py) | the profile of plant area density over those rectangles |
 
 Both need `numpy`, `scipy` and `laspy` with a LAZ backend (`pip install "laspy[lazrs]"`), which
 [`environment.yml`](../../environment.yml) does not install. The tests need only `numpy`.
@@ -38,11 +38,12 @@ returns are classified (ASPRS class 2) and it carries return numbers and GPS tim
 ```
 python lidar_profile.py <out>/DP1.30003.001/2019-08/*.laz --box XMIN,XMAX,YMIN,YMAX --out harvard_2019
 python lidar_profile.py <clips>/*.laz --columns cells.csv --out stand --ground-pai 4.8
+python lidar_profile.py <clips>/*.laz --columns cells.csv --out spread --estimators pulse intensity first all
 ```
 
-It writes `<prefix>_profile.csv`, the mean plant area density [m² m⁻³] in each layer for each method,
-and `<prefix>_columns.csv`, each column's returns and plant area index. It prints the pulse density,
-the returns per pulse, and each method's total.
+It writes `<prefix>_profile.csv`, the mean plant area density [m² m⁻³] in each layer (`pad_pulse`), and
+`<prefix>_columns.csv`, each column's returns and plant area index. It prints the pulse density, the
+returns per pulse, and the total.
 
 **The method.** The share of the laser pulses that reaches below a height is the canopy's gap fraction
 down to it, and the drop of that share across a layer gives the layer's plant area (MacArthur and Horn
@@ -57,12 +58,13 @@ from below its bottom, $`\theta`$ the scan angle, $`k`$ the extinction per unit 
 $`\Delta z`$ the layer's thickness. A height above ground is the return's elevation less a surface made
 from the ground-classified returns.
 
-**Four ways to count a return.** A pulse gives up to several returns, the later ones from lower down, so
-the weight a return carries decides the profile:
+**How a return is counted.** A pulse gives up to several returns, the later ones from lower down, so the
+weight a return carries decides the profile. The default counts each pulse once; `--estimators` adds the
+others, whose range after calibration is a measure of the method's uncertainty:
 
 | `pad_` column | Weight of a return | Behaviour |
 |---|---|---|
-| `pulse` | 1 / the pulse's number of returns: each pulse counts once | the default to read; needs no intensity, and treats sensors with few and many returns alike |
+| `pulse` (default) | 1 / the pulse's number of returns: each pulse counts once | needs no intensity, treats sensors with few and many returns alike, and keeps nearly every column |
 | `intensity` | the return's share of its pulse's intensity (Arnqvist et al. 2020) | follows the energy a return carries; poor where the intensity is coarsely recorded |
 | `first` | 1 for a first return, 0 otherwise | overstates the plant area, more so where the beam is wider than the gaps; few columns keep a ground return |
 | `all` | 1 for every return | counts more returns than pulses, so it changes with the sensor's returns per pulse |
@@ -77,8 +79,8 @@ the weight a return carries decides the profile:
   numbers its patches.
 - `--k` (0.5): the extinction. 0.5 is randomly oriented, unclumped foliage seen from above; the totals
   scale as 1/k. **Calibrate it**: with `--ground-pai`, a ground measurement of the same area's plant area
-  index (an LAI-2000 survey, hemispherical photographs), the tool prints the k that makes each method's
-  total match. Divide the profile by `k_fit / k`. The methods differ much less after this than before.
+  index (an LAI-2000 survey, hemispherical photographs), the tool prints the k that makes the total
+  match. Fit it for each flight: it changes with the sensor. Divide the profile by `k_fit / k`. The methods differ much less after this than before.
 - `--z-min` (1 m): returns below it count as ground, and the profile starts there.
 
 **What it cannot tell.** The lidar sees leaves and wood alike, and every plant, censused or not. Its

@@ -13,10 +13,13 @@ W_top is the weight of the returns from below the layer's top (the pulses that e
 W_bottom the weight from below its bottom (those that left it), k the extinction per unit of
 plant area, and dz the layer's thickness. The methods differ in the weight a return carries:
 
+    pulse      1 / (the pulse's number of returns): each pulse counts once (the default)
+    intensity  the return's share of its pulse's intensity (Arnqvist et al. 2020)
     first      1 for a pulse's first return, 0 for the others
     all        1 for every return
-    pulse      1 / (the pulse's number of returns): each pulse counts once
-    intensity  the return's share of its pulse's intensity (Arnqvist et al. 2020)
+
+The default needs no intensity and treats sensors with few and many returns a pulse alike. The
+others are for a spread: --estimators pulse intensity first all.
 
 The profile is worked out in square columns and then averaged, because the logarithm of a mean
 gap is not the mean of the logarithms: pooling a mixed stand into one column lowers its total.
@@ -34,6 +37,7 @@ import sys
 import numpy as np
 
 ESTIMATORS = ("pulse", "intensity", "first", "all")
+DEFAULT_ESTIMATOR = "pulse"
 GROUND_CLASS = 2                # the ASPRS class of a ground return
 NOISE_CLASSES = (7, 18)         # low and high noise
 SCAN_ANGLE_UNIT = 0.006         # [degree] the unit of `scan_angle` in LAS point formats 6 and above
@@ -201,6 +205,8 @@ def main(argv=None):
     where = ap.add_mutually_exclusive_group(required=True)
     where.add_argument("--box", help="XMIN,XMAX,YMIN,YMAX in the cloud's coordinates, tiled by --cell")
     where.add_argument("--columns", help="a CSV of footprints: column,xmin,xmax,ymin,ymax")
+    ap.add_argument("--estimators", nargs="+", choices=ESTIMATORS, default=[DEFAULT_ESTIMATOR],
+                    help=f"how a return is weighted (default {DEFAULT_ESTIMATOR}); several give a spread")
     ap.add_argument("--cell", type=float, default=20.0, help="[m] the columns' side with --box (default 20)")
     ap.add_argument("--dz", type=float, default=1.0, help="[m] layer thickness (default 1)")
     ap.add_argument("--z-max", type=float, default=60.0, help="[m] the profile's top (default 60)")
@@ -212,6 +218,7 @@ def main(argv=None):
     ap.add_argument("--ground-pai", type=float,
                     help="a ground measurement of the stand's plant area index: prints the fitted k")
     a = ap.parse_args(argv)
+    chosen = list(dict.fromkeys(a.estimators))
 
     if a.box:
         box = tuple(float(v) for v in a.box.split(","))
@@ -229,24 +236,24 @@ def main(argv=None):
     edges = np.arange(0.0, a.z_max + 0.5 * a.dz, a.dz)
 
     means, by_column = {}, {}
-    for est in ESTIMATORS:
+    for est in chosen:
         w = return_weights(est, cloud["rn"], cloud["nr"], cloud["intensity"], cloud["pulse"])
         means[est], by_column[est] = stand_profile(height[inside], w[inside], cos_angle[inside], column[inside],
                                                    edges, a.z_min, a.k, a.min_ground)
 
     with open(a.out + "_profile.csv", "w", newline="") as fh:
         out = csv.writer(fh)
-        out.writerow(["height_mid_m"] + [f"pad_{e}" for e in ESTIMATORS])
+        out.writerow(["height_mid_m"] + [f"pad_{e}" for e in chosen])
         for i in range(len(edges) - 1):
-            out.writerow([f"{0.5 * (edges[i] + edges[i + 1]):.2f}"] + [f"{means[e][i]:.5f}" for e in ESTIMATORS])
+            out.writerow([f"{0.5 * (edges[i] + edges[i + 1]):.2f}"] + [f"{means[e][i]:.5f}" for e in chosen])
     with open(a.out + "_columns.csv", "w", newline="") as fh:
         out = csv.writer(fh)
-        out.writerow(["column", "returns", "mean_cos_scan_angle"] + [f"pai_{e}" for e in ESTIMATORS])
+        out.writerow(["column", "returns", "mean_cos_scan_angle"] + [f"pai_{e}" for e in chosen])
         for cid, *_ in columns:
             m = inside & (column == cid)
             row = [cid, int(m.sum()), f"{cos_angle[m].mean():.4f}" if m.any() else ""]
             out.writerow(row + [f"{by_column[e][cid].sum() * a.dz:.4f}" if cid in by_column[e] else ""
-                                for e in ESTIMATORS])
+                                for e in chosen])
 
     first = (cloud["rn"] == 1) & inside
     area = sum((c[2] - c[1]) * (c[4] - c[3]) for c in columns)
@@ -254,7 +261,7 @@ def main(argv=None):
           f"{inside.sum() / max(first.sum(), 1):.2f} returns per pulse; "
           f"scan angle median {np.median(np.abs(cloud['angle'][inside])):.0f} degrees")
     print(f"{'estimator':<11}{'columns':>8}{'plant area index':>18}" + ("  fitted k" if a.ground_pai else ""))
-    for est in ESTIMATORS:
+    for est in chosen:
         total = means[est].sum() * a.dz
         fit = f"{fitted_extinction(total, a.k, a.ground_pai):>10.2f}" if a.ground_pai else ""
         print(f"{est:<11}{len(by_column[est]):>8}{total:>18.2f}{fit}")

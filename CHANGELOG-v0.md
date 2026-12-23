@@ -16,8 +16,9 @@ This file covers every 0.x release; version 1.0 starts `CHANGELOG-v1.md`. The fo
 
 - `scripts/lidar_profile/`: the canopy's vertical plant-area profile from an airborne lidar point cloud,
   to set beside the heights at which a run holds its leaf and wood area. `fetch_neon_lidar.py` downloads
-  NEON's point cloud for chosen rectangles only; `lidar_profile.py` gives the profile by four ways of
-  counting returns and fits the extinction to a ground measurement of plant area index.
+  NEON's point cloud for chosen rectangles only; `lidar_profile.py` gives the profile, counting each laser
+  pulse once (other weightings on request), and fits the extinction to a ground measurement of plant area
+  index.
 
 ## [0.5.0] - 2026-12-21
 
