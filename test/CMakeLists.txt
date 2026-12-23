@@ -445,6 +445,11 @@ ed_add_pytest(calibrate_fast PATH ${PROJECT_SOURCE_DIR}/scripts/calibrate_fast/t
 ed_add_pytest(calibrate_phenology PATH ${PROJECT_SOURCE_DIR}/scripts/calibrate_phenology/tests
               IMPORTS numpy pandas scipy netCDF4 pytest ENVIRONMENT ${ed_program_env} LABEL python)
 
+#----- The lidar profile tool (scripts/lidar_profile/tests): the returns' weights and the plant-    #
+#      area profile, on synthetic pulses through a canopy of known plant area.                     #
+ed_add_pytest(lidar_profile PATH ${PROJECT_SOURCE_DIR}/scripts/lidar_profile/tests
+              IMPORTS numpy pytest LABEL python)
+
 #----- Example 06's split of the cells into regions, equal and weighted by the threads of each      #
 #      region's node (examples/example06_regional_run/tests).                                      #
 ed_add_pytest(example06_regions PATH ${PROJECT_SOURCE_DIR}/examples/example06_regional_run/tests

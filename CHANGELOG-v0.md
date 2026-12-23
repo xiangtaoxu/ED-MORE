@@ -12,6 +12,13 @@ This file covers every 0.x release; version 1.0 starts `CHANGELOG-v1.md`. The fo
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/lidar_profile/`: the canopy's vertical plant-area profile from an airborne lidar point cloud,
+  to set beside the heights at which a run holds its leaf and wood area. `fetch_neon_lidar.py` downloads
+  NEON's point cloud for chosen rectangles only; `lidar_profile.py` gives the profile by four ways of
+  counting returns and fits the extinction to a ground measurement of plant area index.
+
 ## [0.5.0] - 2026-12-21
 
 The v0.5 biophysics: one column from tundra to tropical forest. Four growth forms (moss, grass, shrub
